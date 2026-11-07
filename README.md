@@ -43,7 +43,7 @@ weather-platform/
     └── seed_data.py                # optional demo data
 ```
 
-## Why this structure keeps changes isolated
+## Why this structure keeps changes isolated?
 
 - **models/** only defines table shape. Change a column here, nothing outside the DB layer breaks.
 - **schemas/** only defines API input/output shape. Change what a request looks like here, without touching how it's stored.

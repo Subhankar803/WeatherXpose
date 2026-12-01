@@ -10,7 +10,6 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY ./app ./app
 COPY ./scripts ./scripts
-COPY ./migrations ./migrations
 COPY ./alembic.ini ./alembic.ini
 
 RUN mkdir -p /code/uploads /code/cache

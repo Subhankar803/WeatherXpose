@@ -7,23 +7,23 @@
     },
     {
       "source": "/api/:path*",
-      "destination": "https://YOUR-RAILWAY-BACKEND.up.railway.app/api/:path*"
+      "destination": "https://weatherxpose-production.up.railway.app/api/:path*"
     },
     {
       "source": "/uploads/:path*",
-      "destination": "https://YOUR-RAILWAY-BACKEND.up.railway.app/uploads/:path*"
+      "destination": "https://weatherxpose-production.up.railway.app/uploads/:path*"
     },
     {
       "source": "/health",
-      "destination": "https://YOUR-RAILWAY-BACKEND.up.railway.app/health"
+      "destination": "https://weatherxpose-production.up.railway.app/health"
     },
     {
       "source": "/docs",
-      "destination": "https://YOUR-RAILWAY-BACKEND.up.railway.app/docs"
+      "destination": "https://weatherxpose-production.up.railway.app/docs"
     },
     {
       "source": "/openapi.json",
-      "destination": "https://YOUR-RAILWAY-BACKEND.up.railway.app/openapi.json"
+      "destination": "https://weatherxpose-production.up.railway.app/openapi.json"
     }
   ]
 }

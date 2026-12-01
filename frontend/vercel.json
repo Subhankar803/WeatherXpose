@@ -1,0 +1,29 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "rewrites": [
+    {
+      "source": "/",
+      "destination": "/home.html"
+    },
+    {
+      "source": "/api/:path*",
+      "destination": "https://YOUR-RAILWAY-BACKEND.up.railway.app/api/:path*"
+    },
+    {
+      "source": "/uploads/:path*",
+      "destination": "https://YOUR-RAILWAY-BACKEND.up.railway.app/uploads/:path*"
+    },
+    {
+      "source": "/health",
+      "destination": "https://YOUR-RAILWAY-BACKEND.up.railway.app/health"
+    },
+    {
+      "source": "/docs",
+      "destination": "https://YOUR-RAILWAY-BACKEND.up.railway.app/docs"
+    },
+    {
+      "source": "/openapi.json",
+      "destination": "https://YOUR-RAILWAY-BACKEND.up.railway.app/openapi.json"
+    }
+  ]
+}

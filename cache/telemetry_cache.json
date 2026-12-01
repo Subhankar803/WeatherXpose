@@ -5402,22 +5402,22 @@
       "city": "Kolkata",
       "latitude": 22.5726,
       "longitude": 88.3639,
-      "temperature": 34.8,
-      "max_temperature": 34.8,
-      "min_temperature": 34.8,
+      "temperature": 24.0,
+      "max_temperature": 24.0,
+      "min_temperature": 24.0,
       "rainfall": 0.0,
       "max_rainfall": 0.0,
       "min_rainfall": 0.0,
-      "feels_like": 41.8,
-      "humidity": 60.0,
-      "pressure": 1011.0,
-      "wind_speed_kmh": 9.3,
+      "feels_like": 24.1,
+      "humidity": 64.0,
+      "pressure": 1019.0,
+      "wind_speed_kmh": 11.1,
       "precipitation_mm": 0.0,
-      "condition": "Scattered Clouds",
-      "description": "Scattered Clouds",
+      "condition": "Haze",
+      "description": "Haze",
       "source": "OpenWeatherMap Live API"
     },
-    "expires_at": 1791014708.0844376,
-    "cached_at": "2026-10-03T07:35:08.084454"
+    "expires_at": 1796137013.1769495,
+    "cached_at": "2026-12-01T14:26:53.176980"
   }
 }

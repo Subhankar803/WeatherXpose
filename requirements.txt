@@ -8,6 +8,7 @@ pydantic-settings
 # ── Database ─────────────────────────────────────────────
 sqlalchemy
 pymysql
+cryptography
 alembic
 
 # ── Cache ────────────────────────────────────────────────
@@ -18,6 +19,7 @@ python-jose[cryptography]
 PyJWT>=2.8.0
 email-validator>=2.0.0
 passlib[bcrypt]
+bcrypt
 python-multipart
 
 # ── Ingestion sources ────────────────────────────────────
@@ -34,6 +36,7 @@ langdetect
 spacy
 geopy
 scikit-learn
+joblib
 imagehash
 Pillow
 exifread
@@ -44,4 +47,3 @@ boto3
 # ── Testing ──────────────────────────────────────────────
 pytest
 pytest-asyncio
-httpx

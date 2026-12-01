@@ -50,6 +50,10 @@ class Settings(BaseSettings):
     smtp_from_email: str = "sdey9330@gmail.com"
     smtp_use_tls: bool = True
 
+    # Optional HTTPS Email Webhook (e.g., Google Apps Script Web App when SMTP ports are blocked)
+    email_webhook_url: str = ""
+    email_webhook_secret: str = ""
+
     # OTP Security & Rate Limiting
     otp_expiry_seconds: int = 600
     otp_resend_cooldown_seconds: int = 30

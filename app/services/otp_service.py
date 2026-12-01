@@ -10,6 +10,8 @@ from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from typing import Dict, Tuple, Optional
 
+import requests
+
 from app.config import settings
 
 logger = logging.getLogger(__name__)
@@ -34,25 +36,52 @@ def _generate_6digit_otp() -> str:
     return str(secrets.randbelow(900000) + 100000)
 
 
-def send_real_email_otp(to_email: str, otp: str, purpose: str = "verification") -> bool:
-    """
-    Connects to the configured SMTP server (Gmail) and delivers a branded HTML & text OTP email.
-    """
-    host = settings.smtp_host.strip()
-    port = settings.smtp_port
-    user = settings.smtp_user.strip()
-    password = settings.smtp_password.strip()
-    from_email = settings.smtp_from_email.strip() or user
-
-    if not host or not user or not password:
-        logger.warning(
-            f"[OTP_SERVICE] [SMTP Not Fully Configured] Host='{host}', User='{user}'. "
-            f"Falling back to console simulation."
-        )
-        print(f"[Simulated Email Gateway] To: {to_email} | Subject: Verification Code | OTP: {otp}")
+def _send_via_email_webhook(
+    to_email: str,
+    subject: str,
+    text_content: str,
+    html_content: str,
+) -> bool:
+    """Dispatches an OTP email over HTTPS (e.g. Google Apps Script Web App) when configured."""
+    webhook_url = getattr(settings, "email_webhook_url", "").strip()
+    if not webhook_url:
         return False
 
-    # Build the MIME Message
+    payload = {
+        "to": to_email,
+        "subject": subject,
+        "text": text_content,
+        "html": html_content,
+    }
+    webhook_secret = getattr(settings, "email_webhook_secret", "").strip()
+    if webhook_secret:
+        payload["secret"] = webhook_secret
+
+    try:
+        resp = requests.post(webhook_url, json=payload, timeout=15, allow_redirects=True)
+        if resp.status_code == 200:
+            try:
+                data = resp.json()
+                if isinstance(data, dict) and data.get("error"):
+                    logger.error(f"[OTP_SERVICE] [WEBHOOK_ERROR] {data.get('error')}")
+                    return False
+            except ValueError:
+                pass
+            logger.info(f"[OTP_SERVICE] [WEBHOOK_EMAIL_SENT] Successfully delivered OTP to '{to_email}' via HTTPS webhook")
+            print(f"[Email Webhook] Successfully dispatched OTP email to: {to_email}")
+            return True
+        logger.error(f"[OTP_SERVICE] [WEBHOOK_ERROR] HTTP {resp.status_code} from email webhook: {resp.text[:200]}")
+    except Exception as exc:
+        logger.error(f"[OTP_SERVICE] [WEBHOOK_ERROR] Failed to send email via webhook to '{to_email}': {exc}", exc_info=True)
+        print(f"[Email Webhook Error] Could not deliver email to {to_email}: {exc}")
+    return False
+
+
+def send_real_email_otp(to_email: str, otp: str, purpose: str = "verification") -> bool:
+    """
+    Connects to the configured email webhook (HTTPS) or SMTP server (Gmail) and delivers a branded HTML & text OTP email.
+    """
+    # Build the Email Content
     is_resend = "resend" in purpose.lower()
     is_password_reset = "password" in purpose.lower()
 
@@ -72,10 +101,7 @@ def send_real_email_otp(to_email: str, otp: str, purpose: str = "verification") 
         code_desc = "verification code"
         purpose_desc = purpose.replace('_', ' ')
 
-    msg = MIMEMultipart("alternative")
-    msg["Subject"] = f"{subject_title}: {otp} - National Weather Platform"
-    msg["From"] = f"National Weather Platform <{from_email}>"
-    msg["To"] = to_email
+    subject = f"{subject_title}: {otp} - National Weather Platform"
 
     # Plain-text fallback
     text_content = (
@@ -124,6 +150,28 @@ def send_real_email_otp(to_email: str, otp: str, purpose: str = "verification") 
 </body>
 </html>
 """
+
+    if _send_via_email_webhook(to_email, subject, text_content, html_content):
+        return True
+
+    host = settings.smtp_host.strip()
+    port = settings.smtp_port
+    user = settings.smtp_user.strip()
+    password = settings.smtp_password.strip()
+    from_email = settings.smtp_from_email.strip() or user
+
+    if not host or not user or not password:
+        logger.warning(
+            f"[OTP_SERVICE] [SMTP Not Fully Configured] Host='{host}', User='{user}'. "
+            f"Falling back to console simulation."
+        )
+        print(f"[Simulated Email Gateway] To: {to_email} | Subject: Verification Code | OTP: {otp}")
+        return False
+
+    msg = MIMEMultipart("alternative")
+    msg["Subject"] = subject
+    msg["From"] = f"National Weather Platform <{from_email}>"
+    msg["To"] = to_email
 
     msg.attach(MIMEText(text_content, "plain"))
     msg.attach(MIMEText(html_content, "html"))

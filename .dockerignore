@@ -18,7 +18,7 @@ frontend/
 dashboard/
 tests/
 scratch/
-{scheduler,dashboard,tests,migrations,scripts}/
+scheduler/
 serve_frontend.py
 docker-compose.yml
 README.md

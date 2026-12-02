@@ -538,6 +538,23 @@ if (loggedInRole === "admin") {
     if (sidebarAvatar) sidebarAvatar.textContent = displayName.substring(0, 2).toUpperCase();
 }
 
+(async function hydrateOverviewUserProfile() {
+    const token = typeof getAuthToken === "function" ? getAuthToken() : "";
+    if (!token || typeof apiFetch !== "function") return;
+    try {
+        const endpoint = loggedInRole === "admin" ? "/api/auth/admin/me" : "/api/auth/user/me";
+        const profile = await apiFetch(endpoint);
+        if (profile && profile.name) {
+            localStorage.setItem("weatherxpose-user-name", profile.name);
+            if (loggedInRole === "admin") localStorage.setItem("weatherxpose-admin-name", profile.name);
+            if (headerUserName) headerUserName.textContent = profile.name;
+            if (sidebarUserName) sidebarUserName.textContent = profile.name;
+            const initials = profile.name.split(/\s+/).map(w => w[0]).join("").substring(0, 2).toUpperCase();
+            if (sidebarAvatar) sidebarAvatar.textContent = initials;
+        }
+    } catch (_) {}
+})();
+
 /* =========================================================
    9. INITIAL LOAD
    ========================================================= */

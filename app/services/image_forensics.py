@@ -109,62 +109,173 @@ def _convert_to_degrees(value) -> Optional[float]:
         return None
 
 
-def extract_exif_metadata(image_bytes: bytes) -> Dict[str, Optional[str]]:
-    """Extracts GPS, timestamp, and camera metadata from image EXIF."""
-    metadata: Dict[str, Optional[str]] = {
+def _extract_pil_and_xmp_metadata(image_bytes: bytes) -> Dict[str, Any]:
+    """Extracts EXIF (via Pillow IFDs) and XMP metadata (creator, timestamps, GPS) for JPEG/WebP/PNG."""
+    extra: Dict[str, Any] = {
+        "camera": None,
+        "software": None,
+        "timestamp": None,
+        "creator": None,
+        "gps": None,
+        "latitude": None,
+        "longitude": None,
+        "tag_count": 0,
+    }
+    try:
+        with Image.open(io.BytesIO(image_bytes)) as img:
+            raw_exif = img.getexif()
+            if raw_exif:
+                extra["tag_count"] += len(raw_exif)
+                make = str(raw_exif.get(271, "") or "").strip()
+                model = str(raw_exif.get(272, "") or "").strip()
+                if make or model:
+                    extra["camera"] = f"{make} {model}".strip()
+                sw = str(raw_exif.get(305, "") or "").strip()
+                if sw:
+                    extra["software"] = sw
+                artist = str(raw_exif.get(315, "") or "").strip()
+                copyright_str = str(raw_exif.get(33432, "") or "").strip()
+                if copyright_str or artist:
+                    extra["creator"] = copyright_str or artist
+                dt_top = str(raw_exif.get(306, "") or "").strip()
+                if dt_top:
+                    extra["timestamp"] = dt_top
+
+                try:
+                    exif_ifd = raw_exif.get_ifd(0x8769)
+                    if exif_ifd:
+                        extra["tag_count"] += len(exif_ifd)
+                        dt_orig = str(exif_ifd.get(36867, "") or exif_ifd.get(36868, "") or "").strip()
+                        if dt_orig:
+                            extra["timestamp"] = dt_orig
+                except Exception:
+                    pass
+
+                try:
+                    gps_ifd = raw_exif.get_ifd(0x8825)
+                    if gps_ifd and 2 in gps_ifd and 4 in gps_ifd:
+                        def _to_deg(vals):
+                            return float(vals[0]) + float(vals[1]) / 60.0 + float(vals[2]) / 3600.0
+                        lat = _to_deg(gps_ifd[2])
+                        lon = _to_deg(gps_ifd[4])
+                        if str(gps_ifd.get(1, "N")).upper().startswith("S"):
+                            lat = -lat
+                        if str(gps_ifd.get(3, "E")).upper().startswith("W"):
+                            lon = -lon
+                        extra["latitude"] = str(round(lat, 6))
+                        extra["longitude"] = str(round(lon, 6))
+                        extra["gps"] = f"{round(lat, 6)}, {round(lon, 6)}"
+                except Exception:
+                    pass
+
+            xmp_raw = img.info.get("xmp")
+            if isinstance(xmp_raw, (bytes, bytearray)):
+                xmp_str = xmp_raw.decode("utf-8", errors="ignore")
+            elif isinstance(xmp_raw, str):
+                xmp_str = xmp_raw
+            else:
+                xmp_str = ""
+
+            if xmp_str:
+                extra["tag_count"] += 1
+                if not extra["creator"]:
+                    m_creator = re.search(r"<dc:creator>.*?<rdf:li[^>]*>([^<]+)</rdf:li>", xmp_str, re.DOTALL | re.IGNORECASE)
+                    if m_creator:
+                        extra["creator"] = m_creator.group(1).strip()
+                    else:
+                        m_credit = re.search(r'photoshop:Credit=["\']([^"\']+)["\']', xmp_str, re.IGNORECASE)
+                        if m_credit:
+                            extra["creator"] = m_credit.group(1).strip()
+                if not extra["timestamp"]:
+                    for pat in [
+                        r'exif:DateTimeOriginal=["\']([^"\']+)["\']',
+                        r'photoshop:DateCreated=["\']([^"\']+)["\']',
+                        r'xmp:CreateDate=["\']([^"\']+)["\']',
+                        r'<photoshop:DateCreated>([^<]+)</photoshop:DateCreated>',
+                    ]:
+                        m_dt = re.search(pat, xmp_str, re.IGNORECASE)
+                        if m_dt:
+                            extra["timestamp"] = m_dt.group(1).strip()
+                            break
+                if not extra["software"]:
+                    m_tool = re.search(r'xmp:CreatorTool=["\']([^"\']+)["\']', xmp_str, re.IGNORECASE)
+                    if m_tool:
+                        extra["software"] = m_tool.group(1).strip()
+    except Exception as e:
+        logger.debug(f"PIL/XMP metadata extraction note: {e}")
+    return extra
+
+
+def extract_exif_metadata(image_bytes: bytes) -> Dict[str, Any]:
+    """Extracts GPS, timestamp, camera, creator, and XMP/EXIF metadata from image bytes."""
+    metadata: Dict[str, Any] = {
         "gps": None,
         "latitude": None,
         "longitude": None,
         "timestamp": None,
         "camera": None,
         "software": None,
+        "creator": None,
+        "tag_count": 0,
+        "has_metadata": False,
     }
 
-    if not exifread:
-        return metadata
+    # First check exifread (unless PNG lacks eXIf chunk)
+    if exifread and not (image_bytes.startswith(b"\x89PNG\r\n\x1a\n") and b"eXIf" not in image_bytes):
+        try:
+            tags = exifread.process_file(io.BytesIO(image_bytes), details=False)
+            metadata["tag_count"] += len(tags)
 
-    # PNGs without an eXIf chunk cause exifread to emit noisy errors; skip if absent
-    if image_bytes.startswith(b"\x89PNG\r\n\x1a\n") and b"eXIf" not in image_bytes:
-        return metadata
+            make = str(tags.get("Image Make", "")).strip()
+            model = str(tags.get("Image Model", "")).strip()
+            if make or model:
+                metadata["camera"] = f"{make} {model}".strip()
 
-    try:
-        tags = exifread.process_file(io.BytesIO(image_bytes), details=False)
-        
-        # Camera Make/Model
-        make = str(tags.get("Image Make", "")).strip()
-        model = str(tags.get("Image Model", "")).strip()
-        if make or model:
-            metadata["camera"] = f"{make} {model}".strip()
+            software = str(tags.get("Image Software", "")).strip()
+            if software:
+                metadata["software"] = software
 
-        # Software
-        software = str(tags.get("Image Software", "")).strip()
-        if software:
-            metadata["software"] = software
+            creator = str(tags.get("Image Copyright", tags.get("Image Artist", ""))).strip()
+            if creator:
+                metadata["creator"] = creator
 
-        # Timestamp
-        date_str = str(tags.get("EXIF DateTimeOriginal", tags.get("Image DateTime", ""))).strip()
-        if date_str:
-            metadata["timestamp"] = date_str
+            date_str = str(tags.get("EXIF DateTimeOriginal", tags.get("Image DateTime", ""))).strip()
+            if date_str:
+                metadata["timestamp"] = date_str
 
-        # GPS coordinates
-        gps_lat = tags.get("GPS GPSLatitude")
-        gps_lat_ref = tags.get("GPS GPSLatitudeRef")
-        gps_lon = tags.get("GPS GPSLongitude")
-        gps_lon_ref = tags.get("GPS GPSLongitudeRef")
+            gps_lat = tags.get("GPS GPSLatitude")
+            gps_lat_ref = tags.get("GPS GPSLatitudeRef")
+            gps_lon = tags.get("GPS GPSLongitude")
+            gps_lon_ref = tags.get("GPS GPSLongitudeRef")
 
-        if gps_lat and gps_lon and gps_lat_ref and gps_lon_ref:
-            lat = _convert_to_degrees(gps_lat)
-            lon = _convert_to_degrees(gps_lon)
-            if lat is not None and lon is not None:
-                if str(gps_lat_ref.values).strip().upper() == "S":
-                    lat = -lat
-                if str(gps_lon_ref.values).strip().upper() == "W":
-                    lon = -lon
-                metadata["latitude"] = str(round(lat, 6))
-                metadata["longitude"] = str(round(lon, 6))
-                metadata["gps"] = f"{round(lat, 6)}, {round(lon, 6)}"
-    except Exception as e:
-        logger.warning(f"Error extracting EXIF: {e}")
+            if gps_lat and gps_lon and gps_lat_ref and gps_lon_ref:
+                lat = _convert_to_degrees(gps_lat)
+                lon = _convert_to_degrees(gps_lon)
+                if lat is not None and lon is not None:
+                    if str(gps_lat_ref.values).strip().upper() == "S":
+                        lat = -lat
+                    if str(gps_lon_ref.values).strip().upper() == "W":
+                        lon = -lon
+                    metadata["latitude"] = str(round(lat, 6))
+                    metadata["longitude"] = str(round(lon, 6))
+                    metadata["gps"] = f"{round(lat, 6)}, {round(lon, 6)}"
+        except Exception as e:
+            logger.warning(f"Error extracting EXIF: {e}")
+
+    # Supplement with Pillow EXIF IFDs & XMP (handles WebP EXIF/XMP & news metadata)
+    pil_extra = _extract_pil_and_xmp_metadata(image_bytes)
+    for k in ["camera", "software", "timestamp", "creator", "gps", "latitude", "longitude"]:
+        if not metadata.get(k) and pil_extra.get(k):
+            metadata[k] = pil_extra[k]
+    metadata["tag_count"] = max(metadata["tag_count"], int(pil_extra.get("tag_count", 0)))
+    metadata["has_metadata"] = bool(
+        metadata["tag_count"] > 0
+        or metadata["camera"]
+        or metadata["software"]
+        or metadata["creator"]
+        or metadata["timestamp"]
+        or metadata["gps"]
+    )
 
     return metadata
 
@@ -846,6 +957,9 @@ def analyze_image(image_bytes: bytes, filename: Optional[str] = None, incident_t
 
     exif = extract_exif_metadata(image_bytes)
     time_match, time_msg = check_metadata_time_match(exif.get("timestamp"), incident_time)
+    if not exif.get("timestamp") and exif.get("has_metadata"):
+        cred_info = exif.get("creator") or exif.get("camera") or f"{exif.get('tag_count', 0)} EXIF/XMP tags"
+        time_msg = f"EXIF/XMP metadata detected ({cred_info}); no embedded capture timestamp present."
 
     try:
         img = Image.open(io.BytesIO(image_bytes))
@@ -864,7 +978,7 @@ def analyze_image(image_bytes: bytes, filename: Optional[str] = None, incident_t
         ela_score = 0.0
         is_ai, ai_score, ai_reason = False, 0.0, f"Error processing image: {e}"
 
-    has_exif_metadata = bool(exif.get("camera") or exif.get("timestamp") or exif.get("gps") or exif.get("software"))
+    has_exif_metadata = bool(exif.get("has_metadata"))
 
     return {
         "img_hash": img_hash,
@@ -874,6 +988,7 @@ def analyze_image(image_bytes: bytes, filename: Optional[str] = None, incident_t
         "exif_timestamp": exif.get("timestamp"),
         "exif_camera": exif.get("camera"),
         "exif_software": exif.get("software"),
+        "exif_creator": exif.get("creator"),
         "has_exif_metadata": has_exif_metadata,
         "ela_score": ela_score,
         "is_ai_generated": is_ai,

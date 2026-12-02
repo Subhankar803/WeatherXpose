@@ -1030,6 +1030,20 @@ if (submitReportBtn) {
                     setStatus("locationStatus", (hasMedia && data.exif_gps) ? "GPS VERIFIED" : "CITY RESOLVED");
                     setStatus("aiStatus", hasMedia ? (isAi ? "AI DETECTED" : "PASSED") : "N/A (NO MEDIA)");
 
+                    // Update extracted EXIF/XMP metadata fields in Section E
+                    const metaDeviceEl = document.getElementById("metadataDevice");
+                    if (metaDeviceEl && hasMedia) {
+                        metaDeviceEl.textContent = data.exif_camera || data.exif_creator || "Browser upload (No device tag)";
+                    }
+                    const metaTimeEl = document.getElementById("metadataTime");
+                    if (metaTimeEl && hasMedia && data.exif_timestamp) {
+                        metaTimeEl.textContent = data.exif_timestamp;
+                    }
+                    const metaGpsEl = document.getElementById("metadataGps");
+                    if (metaGpsEl && hasMedia && data.exif_gps) {
+                        metaGpsEl.textContent = `${data.exif_gps} (EXIF GPS)`;
+                    }
+
                     // Update forensic fingerprint in Section E
                     const metaFp = document.getElementById("metadataFingerprint");
                     if (metaFp) {
@@ -1179,23 +1193,66 @@ setTimeout(() => {
    17. USER AUTH SESSION AUTO-POPULATION
    ========================================================= */
 
-const loggedInRole = localStorage.getItem("weatherxpose-user-role");
-const loggedInUserName = localStorage.getItem("weatherxpose-user-name");
-const loggedInUserEmail = localStorage.getItem("weatherxpose-user-email");
+function applyUserSessionDisplay(name, roleLabel, email) {
+    const headerUserName = document.getElementById("headerUserName");
+    const headerAvatar = document.querySelector(".header-avatar");
+    const sidebarUserName = document.getElementById("sidebarUserName");
+    const sidebarAvatar = document.getElementById("sidebarAvatar");
+    const sidebarUserRole = document.getElementById("sidebarUserRole");
+    const sourceUserId = document.getElementById("sourceUserId");
 
-const headerUserName = document.getElementById("headerUserName");
-const headerAvatar = document.querySelector(".header-avatar");
-const sourceUserId = document.getElementById("sourceUserId");
-
-if (loggedInUserName) {
-    if (headerUserName) headerUserName.textContent = loggedInUserName;
-    if (headerAvatar) headerAvatar.textContent = loggedInUserName.substring(0, 2).toUpperCase();
-    if (sourceUserId && !sourceUserId.value) {
-        sourceUserId.value = loggedInUserName;
+    if (name && name.trim() && name.trim().toLowerCase() !== "user") {
+        const cleanName = name.trim();
+        const initials = cleanName.split(/\s+/).map(w => w[0]).join("").substring(0, 2).toUpperCase() || cleanName.substring(0, 2).toUpperCase();
+        if (headerUserName) headerUserName.textContent = cleanName;
+        if (headerAvatar) headerAvatar.textContent = initials;
+        if (sidebarUserName) sidebarUserName.textContent = cleanName;
+        if (sidebarAvatar) sidebarAvatar.textContent = initials;
+        if (sourceUserId && !sourceUserId.value) {
+            sourceUserId.value = cleanName;
+        }
+    } else if (email && sourceUserId && !sourceUserId.value) {
+        sourceUserId.value = email;
     }
-} else if (loggedInUserEmail && sourceUserId) {
-    sourceUserId.value = loggedInUserEmail;
+
+    if (sidebarUserRole && roleLabel) {
+        sidebarUserRole.textContent = roleLabel;
+    }
 }
+
+async function hydrateUserSession() {
+    const role = localStorage.getItem("weatherxpose-user-role");
+    const cachedName = localStorage.getItem("weatherxpose-user-name") || localStorage.getItem("weatherxpose-admin-name");
+    const cachedEmail = localStorage.getItem("weatherxpose-user-email") || localStorage.getItem("weatherxpose-admin-email");
+    const roleLabel = role === "admin" ? "Administrator" : "Citizen Member";
+
+    applyUserSessionDisplay(cachedName, roleLabel, cachedEmail);
+
+    const token = typeof getAuthToken === "function" ? getAuthToken() : "";
+    if (token && typeof apiFetch === "function") {
+        try {
+            const endpoint = role === "admin" ? "/api/auth/admin/me" : "/api/auth/user/me";
+            const profile = await apiFetch(endpoint);
+            if (profile && profile.name) {
+                localStorage.setItem("weatherxpose-user-name", profile.name);
+                if (role === "admin") {
+                    localStorage.setItem("weatherxpose-admin-name", profile.name);
+                }
+                if (profile.email) {
+                    localStorage.setItem("weatherxpose-user-email", profile.email);
+                }
+                const liveRoleLabel = role === "admin"
+                    ? (profile.permission_level || "Administrator")
+                    : `Citizen (${profile.trust_status || "GREY"} List)`;
+                applyUserSessionDisplay(profile.name, liveRoleLabel, profile.email);
+            }
+        } catch (err) {
+            console.warn("Could not refresh user session profile:", err);
+        }
+    }
+}
+
+hydrateUserSession();
 
 // Initial pre-check status indicators
 runPreChecks();

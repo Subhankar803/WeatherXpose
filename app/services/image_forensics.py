@@ -11,12 +11,17 @@ import io
 import os
 import re
 import math
+import zlib
+import struct
 import logging
 from typing import Dict, Any, Optional, Tuple
 from datetime import datetime
 
 import numpy as np
+import requests
 from PIL import Image, ImageChops, ImageEnhance
+
+from app.config import settings
 
 try:
     import imagehash
@@ -30,7 +35,8 @@ except ImportError:
 
 logger = logging.getLogger(__name__)
 
-import re
+# Silence noisy exifread ERROR logs when inspecting PNGs without EXIF
+logging.getLogger("exifread").setLevel(logging.CRITICAL)
 
 # Known AI generators or editing software signatures
 AI_SOFTWARE_SIGNATURES = [
@@ -60,6 +66,13 @@ AI_CANONICAL_PAIRS = {
     (1152, 896), (896, 1152),
     (1216, 832), (832, 1216),
     (1344, 768), (768, 1344),
+    (1408, 768), (768, 1408),
+    (1376, 768), (768, 1376),
+    (1408, 792), (792, 1408),
+    (1672, 941), (941, 1672),
+    (1536, 1024), (1024, 1536),
+    (1248, 832), (832, 1248),
+    (1184, 864), (864, 1184),
     (1536, 640), (640, 1536),
     (576, 1024), (1024, 576),
     (768, 1024), (1024, 768),
@@ -108,6 +121,10 @@ def extract_exif_metadata(image_bytes: bytes) -> Dict[str, Optional[str]]:
     }
 
     if not exifread:
+        return metadata
+
+    # PNGs without an eXIf chunk cause exifread to emit noisy errors; skip if absent
+    if image_bytes.startswith(b"\x89PNG\r\n\x1a\n") and b"eXIf" not in image_bytes:
         return metadata
 
     try:
@@ -192,21 +209,204 @@ def perform_error_level_analysis(image: Image.Image, quality: int = 90) -> float
         return 0.0
 
 
+def _inspect_raw_binary_ai_metadata(image_bytes: Optional[bytes]) -> Tuple[bool, str]:
+    """
+    Scans raw binary container segments (PNG caBX/tEXt/iTXt/zTXt, JPEG APP/XMP/JUMBF)
+    for C2PA Content Credentials and embedded AI generator signatures that Pillow does not expose.
+    """
+    if not image_bytes:
+        return False, ""
+
+    meta_blobs = []
+    if image_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+        pos = 8
+        while pos + 8 <= len(image_bytes):
+            try:
+                length, ctype = struct.unpack(">I4s", image_bytes[pos:pos + 8])
+            except struct.error:
+                break
+            chunk_data = image_bytes[pos + 8:pos + 8 + length]
+            if ctype in (b"caBX", b"tEXt", b"iTXt", b"eXIf"):
+                meta_blobs.append(chunk_data)
+            elif ctype == b"zTXt":
+                meta_blobs.append(chunk_data)
+                null_idx = chunk_data.find(b"\x00")
+                if null_idx != -1 and len(chunk_data) > null_idx + 2:
+                    try:
+                        meta_blobs.append(zlib.decompress(chunk_data[null_idx + 2:]))
+                    except Exception:
+                        pass
+            pos += 12 + length
+            if ctype == b"IEND":
+                break
+    elif image_bytes.startswith(b"\xff\xd8"):
+        # Parse JPEG APPn (0xFFE0..0xFFEF) and COM (0xFFFE) segments ONLY (skip compressed SOS scan data)
+        pos = 2
+        while pos + 4 <= len(image_bytes):
+            if image_bytes[pos] != 0xFF:
+                break
+            marker = image_bytes[pos + 1]
+            if marker == 0xDA or marker == 0xD9:  # SOS or EOI
+                break
+            if marker == 0x00 or (0xD0 <= marker <= 0xD7) or marker == 0xD8:
+                pos += 2
+                continue
+            try:
+                seglen = struct.unpack(">H", image_bytes[pos + 2:pos + 4])[0]
+            except struct.error:
+                break
+            if seglen < 2 or pos + 2 + seglen > len(image_bytes):
+                break
+            if (0xE0 <= marker <= 0xEF) or marker == 0xFE:
+                meta_blobs.append(image_bytes[pos + 4:pos + 2 + seglen])
+            pos += 2 + seglen
+    elif image_bytes[:4] == b"RIFF" and image_bytes[8:12] == b"WEBP":
+        # Parse WebP RIFF chunks, skipping raw image bitstreams
+        pos = 12
+        while pos + 8 <= len(image_bytes):
+            ctype = image_bytes[pos:pos + 4]
+            try:
+                length = struct.unpack("<I", image_bytes[pos + 4:pos + 8])[0]
+            except struct.error:
+                break
+            if ctype not in (b"VP8 ", b"VP8L", b"ALPH", b"ANMF"):
+                meta_blobs.append(image_bytes[pos + 8:pos + 8 + length])
+            pos += 8 + length + (length & 1)
+
+    combined = b" ".join(meta_blobs).lower()
+    if not combined:
+        return False, ""
+
+    if b"trainedalgorithmicmedia" in combined:
+        return True, "IPTC/C2PA 'trainedAlgorithmicMedia' synthetic AI credential detected"
+
+    has_c2pa = b"c2pa" in combined or b"jumb" in combined or b"cabx" in combined
+    c2pa_ai_vendors = [
+        b"openai", b"dall-e", b"dalle", b"chatgpt", b"imagen", b"gemini",
+        b"adobe firefly", b"firefly", b"midjourney", b"stability", b"stable diffusion",
+        b"flux", b"ideogram", b"leonardo", b"grok", b"xai", b"meta ai", b"bing",
+    ]
+    if has_c2pa:
+        for vendor in c2pa_ai_vendors:
+            if vendor in combined:
+                return True, f"C2PA Content Credentials verified AI origin ({vendor.decode('ascii')})"
+
+    for sig in AI_SOFTWARE_SIGNATURES:
+        sig_b = sig.encode("ascii", errors="ignore")
+        if sig_b and re.search(rb"(?<![a-z0-9])" + re.escape(sig_b) + rb"(?![a-z0-9])", combined):
+            return True, f"Embedded binary AI metadata signature ({sig})"
+
+    return False, ""
+
+
+def _check_external_ai_detector(image_bytes: Optional[bytes]) -> Optional[Tuple[bool, float, str]]:
+    """
+    Optional external AI-generation vision detector when API keys are configured
+    (Sightengine genai, HuggingFace AI-image-detector, or Gemini Vision).
+    """
+    if not image_bytes:
+        return None
+
+    se_user = getattr(settings, "sightengine_api_user", "").strip()
+    se_secret = getattr(settings, "sightengine_api_secret", "").strip()
+    if se_user and se_secret:
+        try:
+            resp = requests.post(
+                "https://api.sightengine.com/1.0/check.json",
+                data={"models": "genai", "api_user": se_user, "api_secret": se_secret},
+                files={"media": ("upload.jpg", image_bytes)},
+                timeout=8,
+            )
+            if resp.status_code == 200:
+                score = float(resp.json().get("type", {}).get("ai_generated", 0.0))
+                if score >= 0.50:
+                    return True, round(score, 2), f"External GenAI vision detector confirmed synthetic media ({int(score * 100)}%)"
+                return False, round(score, 2), f"External GenAI vision detector verified natural media ({int((1.0 - score) * 100)}% natural)"
+        except Exception as e:
+            logger.warning(f"Sightengine AI check note: {e}")
+
+    hf_token = getattr(settings, "hf_api_token", "").strip()
+    if hf_token:
+        try:
+            resp = requests.post(
+                "https://router.huggingface.co/hf-inference/models/umm-maybe/AI-image-detector",
+                headers={"Authorization": f"Bearer {hf_token}", "Content-Type": "application/octet-stream"},
+                data=image_bytes,
+                timeout=8,
+            )
+            if resp.status_code == 200:
+                preds = resp.json()
+                if isinstance(preds, list):
+                    for item in preds:
+                        lbl = str(item.get("label", "")).lower()
+                        sc = float(item.get("score", 0.0))
+                        if "artificial" in lbl or "ai" in lbl or "fake" in lbl:
+                            if sc >= 0.55:
+                                return True, round(sc, 2), f"Neural AI-image detector flagged synthetic content ({int(sc * 100)}%)"
+                            return False, round(sc, 2), f"Neural AI-image detector verified natural photo"
+        except Exception as e:
+            logger.warning(f"HuggingFace AI check note: {e}")
+
+    gemini_key = getattr(settings, "gemini_api_key", "").strip()
+    if gemini_key:
+        try:
+            import base64
+            import json as _json
+            b64 = base64.b64encode(image_bytes).decode("ascii")
+            mime = "image/png" if image_bytes.startswith(b"\x89PNG") else "image/jpeg"
+            payload = {
+                "contents": [{
+                    "parts": [
+                        {"text": "Analyze if this image is AI-generated/synthetic or a real camera photograph. Reply ONLY with JSON: {\"is_ai\": true/false, \"confidence\": 0.0-1.0, \"reason\": \"short reason\"}."},
+                        {"inline_data": {"mime_type": mime, "data": b64}},
+                    ]
+                }],
+                "generationConfig": {"temperature": 0.0, "responseMimeType": "application/json"},
+            }
+            resp = requests.post(
+                f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={gemini_key}",
+                json=payload,
+                timeout=8,
+            )
+            if resp.status_code == 200:
+                txt = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
+                parsed = _json.loads(txt)
+                is_ai_g = bool(parsed.get("is_ai", False))
+                conf_g = float(parsed.get("confidence", 0.85 if is_ai_g else 0.1))
+                reason_g = str(parsed.get("reason", "Gemini Vision forensic inspection"))
+                if is_ai_g and conf_g >= 0.55:
+                    return True, round(conf_g, 2), f"Vision AI forensics: {reason_g}"
+                return False, round(1.0 - conf_g if not is_ai_g else conf_g, 2), f"Vision AI forensics: {reason_g}"
+        except Exception as e:
+            logger.warning(f"Gemini Vision AI check note: {e}")
+
+    return None
+
+
 def detect_ai_generation(
     image: Image.Image,
     software: Optional[str] = None,
     filename: Optional[str] = None,
     exif_tags: Optional[Dict[str, Any]] = None,
+    image_bytes: Optional[bytes] = None,
 ) -> Tuple[bool, float, str]:
     """
     Analyzes whether an image is AI-generated / synthesized.
-    Combines metadata signatures, filename cues, canonical AI dimension matching,
-    error level analysis (ELA), and Fourier spectral high-frequency ratio.
+    Combines C2PA/binary metadata signatures, filename cues, canonical AI dimension matching,
+    error level analysis (ELA), latent grid autocorrelation, Fourier spectral ratio,
+    and optional external GenAI vision detector.
     Returns: (is_ai_generated: bool, confidence_score: float [0.0..1.0], reason: str)
     """
     ai_score = 0.0
     reasons = []
     has_explicit_ai_cue = False
+
+    # 0. Raw C2PA / JUMBF / PNG Chunk Binary Forensics
+    bin_ai, bin_reason = _inspect_raw_binary_ai_metadata(image_bytes)
+    if bin_ai:
+        ai_score += 0.90
+        has_explicit_ai_cue = True
+        reasons.append(bin_reason)
 
     # 1. Filename heuristic
     if filename:
@@ -337,8 +537,8 @@ def detect_ai_generation(
         if ela_mean < 0.50 and not has_camera and min(w, h) >= 300:
             ai_score += 0.25
             reasons.append(f"Unnaturally uniform compression error levels (ELA: {ela_mean:.3f}) typical of diffusion generation")
-        elif ela_mean >= 1.40 and not has_google_icc and not has_explicit_ai_cue and sat_p90 < 185.0:
-            # Genuine optical camera shot noise verified ONLY when NO explicit AI cue exists and saturation is natural
+        elif ela_mean >= 1.40 and image.format == "JPEG" and not has_google_icc and not has_explicit_ai_cue and sat_p90 < 185.0:
+            # Genuine optical camera shot noise verified ONLY for JPEG photos when NO AI cue exists and saturation is natural
             ai_score -= 0.30
             reasons.append(f"Natural optical texture and sensor shot noise verified (ELA: {ela_mean:.3f})")
         elif ela_mean >= 0.75 and has_camera:
@@ -367,6 +567,15 @@ def detect_ai_generation(
     # Authentic camera / standard aspect ratio deduction
     if is_photo_ar and not has_google_icc and not has_explicit_ai_cue:
         ai_score -= 0.15
+
+    # Optional external neural GenAI detector if configured and local heuristics did not already flag AI
+    if ai_score < 0.50 and not has_camera:
+        ext_res = _check_external_ai_detector(image_bytes)
+        if ext_res is not None:
+            ext_ai, ext_conf, ext_reason = ext_res
+            if ext_ai:
+                ai_score = max(ai_score, ext_conf)
+                reasons.insert(0, ext_reason)
 
     # Decision threshold: 0.50 triggers AI fake flag
     ai_score = max(0.0, min(1.0, round(ai_score, 2)))
@@ -647,12 +856,15 @@ def analyze_image(image_bytes: bytes, filename: Optional[str] = None, incident_t
             software=exif.get("software"),
             filename=filename,
             exif_tags=exif,
+            image_bytes=image_bytes,
         )
     except Exception as e:
         logger.error(f"Error loading image: {e}")
         img_hash = "0000000000000000"
         ela_score = 0.0
         is_ai, ai_score, ai_reason = False, 0.0, f"Error processing image: {e}"
+
+    has_exif_metadata = bool(exif.get("camera") or exif.get("timestamp") or exif.get("gps") or exif.get("software"))
 
     return {
         "img_hash": img_hash,
@@ -662,6 +874,7 @@ def analyze_image(image_bytes: bytes, filename: Optional[str] = None, incident_t
         "exif_timestamp": exif.get("timestamp"),
         "exif_camera": exif.get("camera"),
         "exif_software": exif.get("software"),
+        "has_exif_metadata": has_exif_metadata,
         "ela_score": ela_score,
         "is_ai_generated": is_ai,
         "ai_score": ai_score,

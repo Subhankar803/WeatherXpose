@@ -8,7 +8,17 @@ let userLocation = localStorage.getItem("weatherxpose-location") || localStorage
 
 function getCleanCityName(loc) {
     if (!loc) return DEFAULT_LOCATION;
-    return loc.split(",")[0].trim();
+    const parts = loc.split(",").map(p => p.trim()).filter(Boolean);
+    for (const rawPart of parts) {
+        if (/^\d{4,6}$/.test(rawPart)) continue;
+        if (/^[A-Za-z]{0,3}[-\/]?\d+[A-Za-z]?$/.test(rawPart)) continue;
+        if (/^(flat|plot|house|block|sector|ward|room|floor|street|lane|road)\b/i.test(rawPart)) continue;
+        const cleaned = rawPart.replace(/\s*-\s*[IVX0-9]+$/i, "").trim();
+        if (cleaned.length >= 3 && /[A-Za-z]{3,}/.test(cleaned)) {
+            return cleaned;
+        }
+    }
+    return parts[0] || DEFAULT_LOCATION;
 }
 userLocation = getCleanCityName(userLocation);
 

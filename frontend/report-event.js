@@ -774,10 +774,10 @@ function setStatus(id, status) {
     element.classList.remove("passed", "failed");
     element.textContent = status;
 
-    if (status === "PASSED" || status === "RESOLVED") {
+    if (status === "PASSED" || status === "RESOLVED" || status === "GPS VERIFIED" || status === "CITY RESOLVED") {
         element.classList.add("passed");
         element.style.color = "#10b981";
-    } else if (status.includes("AI DETECTED") || status.includes("FAIL") || status.includes("REJECTED")) {
+    } else if (status.includes("AI DETECTED") || status.includes("FAIL") || status.includes("REJECTED") || status.includes("MISMATCH")) {
         element.classList.add("failed");
         element.style.color = "#ef4444";
         element.style.fontWeight = "bold";
@@ -1017,9 +1017,17 @@ if (submitReportBtn) {
                     const statusVal = data.verification_status || "Othentic";
                     const isAi = !!data.is_ai_generated;
 
-                    // Update pre-check boxes
-                    setStatus("metadataStatus", hasMedia ? "PASSED" : "N/A (TEXT ONLY)");
-                    setStatus("locationStatus", "PASSED");
+                    // Update pre-check boxes with real forensic verdicts
+                    if (!hasMedia) {
+                        setStatus("metadataStatus", "N/A (TEXT ONLY)");
+                    } else if (data.metadata_time_match === false) {
+                        setStatus("metadataStatus", "TIME MISMATCH");
+                    } else if (data.has_exif_metadata === false) {
+                        setStatus("metadataStatus", "NO EXIF DATA");
+                    } else {
+                        setStatus("metadataStatus", "PASSED");
+                    }
+                    setStatus("locationStatus", (hasMedia && data.exif_gps) ? "GPS VERIFIED" : "CITY RESOLVED");
                     setStatus("aiStatus", hasMedia ? (isAi ? "AI DETECTED" : "PASSED") : "N/A (NO MEDIA)");
 
                     // Update forensic fingerprint in Section E
@@ -1063,11 +1071,14 @@ if (submitReportBtn) {
                         }
 
                         if (data.hint_breakdown && Array.isArray(data.hint_breakdown)) {
-                            const pills = data.hint_breakdown.map(h => 
-                                `<span style="display:inline-block; margin: 3px 4px 3px 0; padding: 2px 7px; border-radius: 4px; background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.15);">
-                                    <strong>${h.source || h.signal || 'Signal'}:</strong> ${h.points || h.score || 0} pts
-                                </span>`
-                            ).join("");
+                            const pills = data.hint_breakdown.map(h => {
+                                const pts = Number(h.points ?? h.score ?? 0);
+                                const ptsLabel = pts > 0 ? `+${pts}` : `${pts}`;
+                                const tip = (h.status || "").replace(/"/g, "&quot;");
+                                return `<span title="${tip}" style="display:inline-block; margin: 3px 4px 3px 0; padding: 2px 7px; border-radius: 4px; background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.15); cursor: help;">
+                                    <strong>${h.source || h.signal || 'Signal'}:</strong> ${ptsLabel} pts
+                                </span>`;
+                            }).join("");
                             breakdownEl.innerHTML = pills || "Multi-signal evaluation stored in database.";
                         } else {
                             breakdownEl.textContent = data.summary_reason || "Analyzed against IMD, Windy & forensic telemetry.";

@@ -521,11 +521,13 @@ def evaluate_verification_signals(
     # Signal 5: Local News Verification (GNews / NewsData / RSS)
     # ─────────────────────────────────────────────────────────
     news_cache_key = f"news_corroboration:{city.lower().strip()}_{(event_type or '').lower().strip()}"
+    if date_str:
+        news_cache_key += f"_{date_str}"
     cached_news = get_cached_telemetry(news_cache_key)
     if cached_news is not None and isinstance(cached_news, dict):
         news_corroborated = cached_news.get("corroborated", False)
     else:
-        news_corroborated = verify_news_for_location(city, event_type)
+        news_corroborated = verify_news_for_location(city, event_type, incident_time=incident_time)
         set_cached_telemetry(news_cache_key, {"corroborated": bool(news_corroborated)}, ttl_seconds=1800)
 
     if news_corroborated:

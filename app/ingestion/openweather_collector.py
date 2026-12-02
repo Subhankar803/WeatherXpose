@@ -8,6 +8,7 @@ from typing import Dict, Any, Tuple, Optional
 
 from app.config import settings
 from app.ml.trained_model import CITY_COORDS
+from app.utils.geo_utils import INDIAN_CITIES_GEO
 from app.services.cache_service import get_cached_telemetry, set_cached_telemetry
 
 logger = logging.getLogger(__name__)
@@ -24,16 +25,30 @@ def get_city_current_weather(city: str) -> Dict[str, Any]:
     if cached is not None and isinstance(cached, dict):
         return cached
 
-    lat, lon = CITY_COORDS.get(city.title(), (20.5937, 78.9629))
+    city_title = city.strip().title()
+    coords = CITY_COORDS.get(city_title)
+    if not coords and city_title in INDIAN_CITIES_GEO:
+        coords = INDIAN_CITIES_GEO[city_title].get("coords")
+    lat, lon = coords if coords else (20.5937, 78.9629)
     api_key = settings.openweather_api_key
 
     if api_key:
         try:
             url = "https://api.openweathermap.org/data/2.5/weather"
-            params = {"lat": lat, "lon": lon, "appid": api_key, "units": "metric"}
+            if coords:
+                params = {"lat": lat, "lon": lon, "appid": api_key, "units": "metric"}
+            else:
+                params = {"q": f"{city.strip()},IN", "appid": api_key, "units": "metric"}
             r = requests.get(url, params=params, timeout=6)
+            if r.status_code != 200 and not coords:
+                params = {"lat": lat, "lon": lon, "appid": api_key, "units": "metric"}
+                r = requests.get(url, params=params, timeout=6)
             if r.status_code == 200:
                 data = r.json()
+                coord_obj = data.get("coord", {})
+                if coord_obj.get("lat") is not None and coord_obj.get("lon") is not None:
+                    lat = float(coord_obj["lat"])
+                    lon = float(coord_obj["lon"])
                 temp = float(data["main"]["temp"])
                 feels_like = float(data["main"].get("feels_like", temp))
                 humidity = float(data["main"].get("humidity", 65))

@@ -54,6 +54,12 @@ class Settings(BaseSettings):
     email_webhook_url: str = ""
     email_webhook_secret: str = ""
 
+    # Optional External AI-Image Detection / Vision APIs
+    sightengine_api_user: str = ""
+    sightengine_api_secret: str = ""
+    hf_api_token: str = ""
+    gemini_api_key: str = ""
+
     # OTP Security & Rate Limiting
     otp_expiry_seconds: int = 600
     otp_resend_cooldown_seconds: int = 30

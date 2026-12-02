@@ -5,10 +5,12 @@ Uses standard HTTP requests to query the NewsData API for weather events in Indi
 import requests
 import logging
 from datetime import datetime
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional, Union
 
 from app.config import settings
 from app.ingestion.base_collector import BaseCollector
+from app.ingestion.imd_collector import is_hazard_compatible
+from app.services.image_forensics import parse_datetime_flexible
 from app.utils.keywords import WEATHER_KEYWORDS
 
 logger = logging.getLogger(__name__)
@@ -56,7 +58,26 @@ class NewsDataCollector(BaseCollector):
         return events
 
 
-def verify_news_for_location(city: str, event_type: str = "rainfall") -> bool:
+def _news_matches_hazard(event_lower: str, combined: str) -> bool:
+    """Checks whether a news headline/snippet actually matches the claimed hazard (without false positives on 'heavy fog/smog')."""
+    if not event_lower or event_lower in ["general", "unknown", "weather", "other"]:
+        return any(k in combined for k in ["rain", "flood", "storm", "cyclone", "heatwave", "earthquake", "landslide"])
+    if any(k in event_lower for k in ["rain", "flood", "waterlog", "monsoon", "cloudburst", "drizzle"]):
+        return any(k in combined for k in ["rain", "rainfall", "flood", "waterlog", "downpour", "cloudburst", "monsoon", "drizzle", "shower", "deluge"])
+    if any(k in event_lower for k in ["thunder", "lightning", "storm"]):
+        return any(k in combined for k in ["thunder", "lightning", "storm", "squall", "gale", "hail"])
+    if any(k in event_lower for k in ["cyclone", "wind", "gale", "squall"]):
+        return any(k in combined for k in ["cyclone", "wind", "gale", "squall", "depression", "storm"])
+    if "heat" in event_lower:
+        return any(k in combined for k in ["heatwave", "heat wave", "scorching", "temperature", "heatstroke"])
+    return is_hazard_compatible(event_lower, combined, combined)
+
+
+def verify_news_for_location(
+    city: str,
+    event_type: str = "rainfall",
+    incident_time: Optional[Union[str, datetime]] = None,
+) -> bool:
     """
     Checks if recent GNews or NewsData reports corroborate a weather event in this location.
     Used by scoring.py (News verification check: +10 if Corroborated, +0 otherwise).
@@ -65,12 +86,21 @@ def verify_news_for_location(city: str, event_type: str = "rainfall") -> bool:
     event_lower = (event_type or "").strip().lower()
     now = datetime.utcnow()
 
+    target_dt = None
+    if incident_time:
+        target_dt = incident_time if isinstance(incident_time, datetime) else parse_datetime_flexible(str(incident_time))
+    ref_dt = target_dt or now
+
+    # If reported date is far outside recent live news (> 7 days away), live feeds cannot corroborate it
+    if target_dt and abs((now - target_dt).total_seconds()) > 7 * 86400:
+        return False
+
     # 1. Try GNews
     if settings.gnews_api_key and city_lower:
         try:
             url = "https://gnews.io/api/v4/search"
             params = {
-                "q": f'"{city}" AND ({event_type} OR weather OR rain OR flood OR storm)',
+                "q": f'"{city}" AND ({event_type} OR rain OR flood OR storm OR cyclone OR heatwave)',
                 "lang": "en",
                 "country": "in",
                 "max": 5,
@@ -83,12 +113,12 @@ def verify_news_for_location(city: str, event_type: str = "rainfall") -> bool:
                     title = art.get("title", "").lower()
                     desc = art.get("description", "").lower()
                     combined = f"{title} {desc}"
-                    if city_lower in combined and (event_lower in combined or any(w in combined for w in ["rain", "flood", "storm", "cyclone", "heat", "weather"])):
+                    if city_lower in combined and _news_matches_hazard(event_lower, combined):
                         pub_str = art.get("publishedAt")
                         if pub_str:
                             try:
                                 pub_dt = datetime.fromisoformat(pub_str.replace("Z", "+00:00").split("+")[0])
-                                if (now - pub_dt).total_seconds() < 72 * 3600:
+                                if abs((ref_dt - pub_dt).total_seconds()) < 72 * 3600:
                                     logger.info(f"[news_verification] GNews matched: {art.get('title')}")
                                     return True
                             except Exception:
@@ -114,12 +144,12 @@ def verify_news_for_location(city: str, event_type: str = "rainfall") -> bool:
                     title = item.get("title", "").lower()
                     desc = item.get("description", "").lower()
                     combined = f"{title} {desc}"
-                    if city_lower in combined:
+                    if city_lower in combined and _news_matches_hazard(event_lower, combined):
                         pub_str = item.get("pubDate")
                         if pub_str:
                             try:
                                 pub_dt = datetime.strptime(pub_str, "%Y-%m-%d %H:%M:%S")
-                                if (now - pub_dt).total_seconds() < 72 * 3600:
+                                if abs((ref_dt - pub_dt).total_seconds()) < 72 * 3600:
                                     logger.info(f"[news_verification] NewsData matched: {item.get('title')}")
                                     return True
                             except Exception:

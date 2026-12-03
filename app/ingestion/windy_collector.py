@@ -42,6 +42,9 @@ def get_point_forecast(lat: float, lon: float, model: str = "gfs") -> dict | Non
         return None
 
     for point_key in keys_to_try:
+        bad_key_cache = f"windy_bad_key:{point_key[:8]}_{len(point_key)}"
+        if get_cached_telemetry(bad_key_cache):
+            continue
         payload = {
             "lat": lat,
             "lon": lon,
@@ -52,6 +55,10 @@ def get_point_forecast(lat: float, lon: float, model: str = "gfs") -> dict | Non
         }
         try:
             response = requests.post(POINT_FORECAST_URL, json=payload, timeout=10)
+            if response.status_code in (400, 401, 403):
+                print(f"[windy_collector] point forecast key rejected (HTTP {response.status_code}); using Open-Meteo telemetry.")
+                set_cached_telemetry(bad_key_cache, {"rejected": True}, ttl_seconds=900)
+                continue
             response.raise_for_status()
             data = response.json()
             set_cached_telemetry(cache_key, data, ttl_seconds=1800)

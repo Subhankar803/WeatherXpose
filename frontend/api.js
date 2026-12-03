@@ -166,6 +166,10 @@ async function apiFetch(endpoint, options = {}) {
     }
 
     if (!response.ok) {
+        if (response.status === 401 && (endpoint.includes("/auth/user/me") || endpoint.includes("/auth/admin/me"))) {
+            localStorage.removeItem("weatherxpose-auth-token");
+            localStorage.removeItem("weatherxpose-token");
+        }
         let errorMsg = "An error occurred";
         if (data && data.detail) {
             if (typeof data.detail === "string") {

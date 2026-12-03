@@ -267,14 +267,25 @@ def evaluate_verification_signals(
         set_cached_telemetry(imd_cache_key, imd_warning, ttl_seconds=900)
 
     if is_historical_date and not imd_warning.get("is_contradicted"):
-        score_sum += 0
-        breakdown.append({
-            "signal": "IMD Official Gov Bulletin",
-            "weight": "+0",
-            "points": 0,
-            "passed": bool(atmospheric_passed),
-            "status": f"Historical date {date_str} outside live IMD nowcast window (neutral: 0 pts)",
-        })
+        if atmospheric_passed:
+            hist_met_pts = 20 if atmo_points >= 10 else 15
+            score_sum += hist_met_pts
+            breakdown.append({
+                "signal": "IMD / Historical Met Archive",
+                "weight": f"+{hist_met_pts}",
+                "points": hist_met_pts,
+                "passed": True,
+                "status": f"Historical meteorological archive (ERA5) confirmed matching weather on {date_str} (+{hist_met_pts} pts)",
+            })
+        else:
+            score_sum += 0
+            breakdown.append({
+                "signal": "IMD Official Gov Bulletin",
+                "weight": "+0",
+                "points": 0,
+                "passed": False,
+                "status": f"Historical date {date_str} outside live IMD nowcast window; archive showed calm/non-matching conditions (0 pts)",
+            })
     elif imd_warning.get("has_warning"):
         tier = imd_warning.get("match_tier", "direct_district")
         pts = 30 if tier in ["direct_district", "metro_alias", "proximity", "seismic_official"] else 25

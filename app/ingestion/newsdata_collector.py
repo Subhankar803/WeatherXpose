@@ -4,7 +4,9 @@ Uses standard HTTP requests to query the NewsData API for weather events in Indi
 """
 import requests
 import logging
-from datetime import datetime
+import xml.etree.ElementTree as ET
+from datetime import datetime, timedelta
+from email.utils import parsedate_to_datetime
 from typing import List, Dict, Any, Optional, Union
 
 from app.config import settings
@@ -65,12 +67,76 @@ def _news_matches_hazard(event_lower: str, combined: str) -> bool:
     if any(k in event_lower for k in ["rain", "flood", "waterlog", "monsoon", "cloudburst", "drizzle"]):
         return any(k in combined for k in ["rain", "rainfall", "flood", "waterlog", "downpour", "cloudburst", "monsoon", "drizzle", "shower", "deluge"])
     if any(k in event_lower for k in ["thunder", "lightning", "storm"]):
-        return any(k in combined for k in ["thunder", "lightning", "storm", "squall", "gale", "hail"])
+        return any(k in combined for k in ["thunder", "lightning", "storm", "squall", "gale", "hail", "rain", "rainfall", "downpour"])
     if any(k in event_lower for k in ["cyclone", "wind", "gale", "squall"]):
         return any(k in combined for k in ["cyclone", "wind", "gale", "squall", "depression", "storm"])
     if "heat" in event_lower:
         return any(k in combined for k in ["heatwave", "heat wave", "scorching", "temperature", "heatstroke"])
     return is_hazard_compatible(event_lower, combined, combined)
+
+
+def _verify_google_news_rss(
+    city: str,
+    event_lower: str,
+    ref_dt: datetime,
+    is_historical: bool = False,
+) -> bool:
+    """
+    Queries Google News India RSS for real press corroboration (supports historical date windows via after/before).
+    """
+    city_lower = (city or "").strip().lower()
+    if not city_lower:
+        return False
+    try:
+        if any(k in event_lower for k in ["rain", "flood", "waterlog", "monsoon", "cloudburst"]):
+            hazard_q = "(rain OR rainfall OR flood OR waterlogging OR thunderstorm)"
+        elif any(k in event_lower for k in ["thunder", "lightning", "storm"]):
+            hazard_q = "(thunderstorm OR lightning OR storm OR rain OR squall)"
+        elif any(k in event_lower for k in ["cyclone", "wind", "gale", "squall"]):
+            hazard_q = "(cyclone OR storm OR gale OR wind)"
+        elif "heat" in event_lower:
+            hazard_q = "(heatwave OR heat wave OR temperature)"
+        elif any(k in event_lower for k in ["fog", "cold", "mist"]):
+            hazard_q = "(fog OR cold wave OR mist)"
+        else:
+            hazard_q = f"({event_lower or 'weather'} OR rain OR flood OR storm)"
+
+        if is_historical:
+            after_str = (ref_dt - timedelta(days=3)).strftime("%Y-%m-%d")
+            before_str = (ref_dt + timedelta(days=3)).strftime("%Y-%m-%d")
+            query = f"{city} {hazard_q} after:{after_str} before:{before_str}"
+        else:
+            query = f"{city} {hazard_q}"
+
+        r = requests.get(
+            "https://news.google.com/rss/search",
+            params={"q": query, "hl": "en-IN", "gl": "IN", "ceid": "IN:en"},
+            timeout=7,
+        )
+        if r.status_code != 200 or not r.content:
+            return False
+
+        root = ET.fromstring(r.content)
+        for item in root.findall("./channel/item")[:10]:
+            title = (item.findtext("title") or "").lower()
+            desc = (item.findtext("description") or "").lower()
+            combined = f"{title} {desc}"
+            if city_lower in combined and _news_matches_hazard(event_lower, combined):
+                pub_str = (item.findtext("pubDate") or "").strip()
+                if pub_str:
+                    try:
+                        pub_dt = parsedate_to_datetime(pub_str)
+                        pub_dt = pub_dt.replace(tzinfo=None) if pub_dt.tzinfo else pub_dt
+                        if abs((ref_dt - pub_dt).total_seconds()) <= 96 * 3600:
+                            logger.info(f"[news_verification] Google News RSS matched: {item.findtext('title')}")
+                            return True
+                    except Exception:
+                        return True
+                else:
+                    return True
+    except Exception as e:
+        logger.warning(f"[news_verification] Google News RSS note: {e}")
+    return False
 
 
 def verify_news_for_location(
@@ -79,7 +145,7 @@ def verify_news_for_location(
     incident_time: Optional[Union[str, datetime]] = None,
 ) -> bool:
     """
-    Checks if recent GNews or NewsData reports corroborate a weather event in this location.
+    Checks if GNews, NewsData, or Google News RSS reports corroborate a weather event in this location.
     Used by scoring.py (News verification check: +10 if Corroborated, +0 otherwise).
     """
     city_lower = (city or "").strip().lower()
@@ -90,10 +156,13 @@ def verify_news_for_location(
     if incident_time:
         target_dt = incident_time if isinstance(incident_time, datetime) else parse_datetime_flexible(str(incident_time))
     ref_dt = target_dt or now
+    is_historical = bool(target_dt and abs((now - target_dt).total_seconds()) > 7 * 86400)
 
-    # If reported date is far outside recent live news (> 7 days away), live feeds cannot corroborate it
-    if target_dt and abs((now - target_dt).total_seconds()) > 7 * 86400:
-        return False
+    # For historical dates (> 7 days away), Google News RSS archive search handles exact date windows
+    if is_historical:
+        if target_dt and target_dt.date() > now.date():
+            return False
+        return _verify_google_news_rss(city, event_lower, ref_dt, is_historical=True)
 
     # 1. Try GNews
     if settings.gnews_api_key and city_lower:
@@ -159,4 +228,5 @@ def verify_news_for_location(
         except Exception as e:
             logger.warning(f"[news_verification] NewsData query note: {e}")
 
-    return False
+    # 3. Fallback to Google News India RSS if GNews/NewsData rate-limited or returned no match
+    return _verify_google_news_rss(city, event_lower, ref_dt, is_historical=False)

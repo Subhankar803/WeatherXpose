@@ -763,27 +763,74 @@ def check_metadata_time_match(exif_timestamp: Optional[str], incident_time_str: 
 
 
 def extract_video_metadata(video_bytes: bytes) -> Dict[str, Any]:
-    """Extracts basic container metadata from video bytes (MP4/MOV/AVI/MKV)."""
-    metadata: Dict[str, Optional[str]] = {
+    """Extracts container metadata (timestamp, duration, GPS, camera, encoder) from MP4/MOV/AVI/MKV bytes."""
+    metadata: Dict[str, Any] = {
         "gps": None,
         "latitude": None,
         "longitude": None,
         "timestamp": None,
         "camera": None,
         "software": None,
+        "duration_sec": None,
+        "has_metadata": False,
     }
-    # Check for MP4 mvhd (Movie Header) atom timestamp if present
     try:
+        # 1. MP4 mvhd (Movie Header) atom: creation_time, timescale, duration
         idx = video_bytes.find(b"mvhd")
-        if idx != -1 and len(video_bytes) > idx + 12:
-            # Version 0 mvhd has 4-byte creation time offset by Mac epoch (1904-01-01)
-            creation_time_raw = int.from_bytes(video_bytes[idx+4:idx+8], byteorder="big")
-            if creation_time_raw > 0:
-                mac_epoch_offset = 2082844800
+        if idx != -1 and len(video_bytes) >= idx + 28:
+            version = video_bytes[idx + 4]
+            mac_epoch_offset = 2082844800
+            if version == 0 and len(video_bytes) >= idx + 24:
+                creation_time_raw = int.from_bytes(video_bytes[idx + 8:idx + 12], byteorder="big")
+                timescale = int.from_bytes(video_bytes[idx + 16:idx + 20], byteorder="big")
+                duration = int.from_bytes(video_bytes[idx + 20:idx + 24], byteorder="big")
+            elif version == 1 and len(video_bytes) >= idx + 36:
+                creation_time_raw = int.from_bytes(video_bytes[idx + 8:idx + 16], byteorder="big")
+                timescale = int.from_bytes(video_bytes[idx + 24:idx + 28], byteorder="big")
+                duration = int.from_bytes(video_bytes[idx + 28:idx + 36], byteorder="big")
+            else:
+                creation_time_raw, timescale, duration = 0, 0, 0
+
+            if creation_time_raw > mac_epoch_offset:
                 unix_ts = creation_time_raw - mac_epoch_offset
-                if 1000000000 < unix_ts < 2000000000:
+                if 1000000000 < unix_ts < 2200000000:
                     dt = datetime.utcfromtimestamp(unix_ts)
                     metadata["timestamp"] = dt.strftime("%Y:%m:%d %H:%M:%S")
+            if timescale > 0 and duration > 0:
+                metadata["duration_sec"] = round(duration / timescale, 1)
+
+        # 2. Scan container moov/udta/meta header & tail for encoder, camera, ISO 6709 GPS (©xyz), and ©day
+        sample = video_bytes[:131072] + (video_bytes[-131072:] if len(video_bytes) > 131072 else b"")
+        m_lavf = re.search(rb"(Lavf\d+(?:\.\d+)+|HandBrake[^\x00\x01-\x1f]{0,20}|FFmpeg[^\x00\x01-\x1f]{0,20})", sample)
+        if m_lavf:
+            metadata["software"] = m_lavf.group(1).decode("ascii", errors="ignore").strip()
+
+        m_xyz = re.search(rb"\xa9xyz.{0,12}?([+-]\d+\.\d+)([+-]\d+\.\d+)", sample)
+        if m_xyz:
+            lat_v = round(float(m_xyz.group(1)), 6)
+            lon_v = round(float(m_xyz.group(2)), 6)
+            metadata["latitude"] = str(lat_v)
+            metadata["longitude"] = str(lon_v)
+            metadata["gps"] = f"{lat_v}, {lon_v}"
+
+        if not metadata["timestamp"]:
+            m_day = re.search(rb"\xa9day.{0,16}?(20\d{2}[-:]\d{2}[-:]\d{2}[T ]\d{2}:\d{2}:\d{2})", sample)
+            if m_day:
+                metadata["timestamp"] = m_day.group(1).decode("ascii", errors="ignore")
+
+        for make_tag in [b"Apple", b"Samsung", b"Google", b"Xiaomi", b"OnePlus", b"Sony", b"Canon", b"GoPro"]:
+            if make_tag in sample:
+                metadata["camera"] = f"{make_tag.decode('ascii')} Video Recorder"
+                break
+
+        metadata["has_metadata"] = bool(
+            metadata["timestamp"]
+            or metadata["gps"]
+            or metadata["camera"]
+            or metadata["software"]
+            or metadata["duration_sec"] is not None
+            or b"mvhd" in sample
+        )
     except Exception as e:
         logger.warning(f"Video metadata extraction note: {e}")
 
@@ -938,14 +985,23 @@ def analyze_image(image_bytes: bytes, filename: Optional[str] = None, incident_t
         video_meta = extract_video_metadata(image_bytes)
         time_match, time_msg = check_metadata_time_match(video_meta.get("timestamp"), incident_time)
         is_ai, ai_score, ai_reason, ela_score = detect_ai_video(image_bytes, filename=filename, metadata=video_meta)
+        if not video_meta.get("timestamp") and video_meta.get("has_metadata"):
+            parts = [p for p in [video_meta.get("software"), f"{video_meta['duration_sec']}s" if video_meta.get("duration_sec") else None] if p]
+            meta_desc = " · ".join(parts) if parts else "MP4/Video container atoms"
+            time_msg = f"Video container metadata detected ({meta_desc}); no embedded capture timestamp present."
+        default_cam = video_meta.get("camera") or (
+            f"Digital Video Recorder ({video_meta['duration_sec']}s)" if video_meta.get("duration_sec") else "Digital Video Recorder"
+        )
         return {
             "img_hash": f"vid_{hash(image_bytes[:256]) & 0xFFFFFFFFFFFFFFFF:016x}",
             "exif_gps": video_meta.get("gps"),
             "exif_latitude": video_meta.get("latitude"),
             "exif_longitude": video_meta.get("longitude"),
             "exif_timestamp": video_meta.get("timestamp"),
-            "exif_camera": "Digital Video Recorder" if not is_ai else "AI Video Synthesis Engine",
-            "exif_software": "Video Codec Stream" if not is_ai else "Synthetic Diffusion Video Model",
+            "exif_camera": default_cam if not is_ai else "AI Video Synthesis Engine",
+            "exif_software": video_meta.get("software") or ("Video Codec Stream" if not is_ai else "Synthetic Diffusion Video Model"),
+            "exif_creator": video_meta.get("software"),
+            "has_exif_metadata": bool(video_meta.get("has_metadata")),
             "ela_score": ela_score,
             "is_ai_generated": is_ai,
             "ai_score": ai_score,

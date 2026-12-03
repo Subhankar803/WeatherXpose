@@ -19,7 +19,7 @@ class Settings(BaseSettings):
     # Auth
     jwt_secret_key: str
     jwt_algorithm: str = "HS256"
-    access_token_expire_minutes: int = 60
+    access_token_expire_minutes: int = 1440
 
     # External APIs
     imd_api_base_url: str = "https://api.imd.gov.in"

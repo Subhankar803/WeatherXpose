@@ -424,8 +424,23 @@ body {
 
 
 
-.verify-btn:hover {
+.verify-btn:hover:not(:disabled) {
     background: #173b67;
+    border-color: var(--blue);
+}
+
+.verify-btn:disabled,
+.location-btn:disabled,
+.create-btn:disabled {
+    opacity: .68;
+    cursor: not-allowed;
+    transform: none;
+}
+
+.verify-btn.verified {
+    background: #065f46;
+    border-color: #10b981;
+    color: #ffffff;
 }
 
 .field-note {
@@ -434,7 +449,8 @@ body {
     margin-top: 5px;
 
     color: var(--muted);
-    font-size: 8px;
+    font-size: 9px;
+    line-height: 1.4;
 }
 
 
@@ -462,7 +478,7 @@ body {
     cursor: pointer;
 }
 
-.location-btn:hover {
+.location-btn:hover:not(:disabled) {
     background: #173b67;
 }
 
@@ -495,7 +511,7 @@ body {
     transition: .2s ease;
 }
 
-.create-btn:hover {
+.create-btn:hover:not(:disabled) {
     background: #2563d8;
     transform: translateY(-1px);
 }
@@ -561,9 +577,15 @@ body.light .location-btn {
     color: #2563eb;
 }
 
-body.light .verify-btn:hover,
-body.light .location-btn:hover {
+body.light .verify-btn:hover:not(:disabled),
+body.light .location-btn:hover:not(:disabled) {
     background: #e1efff;
+}
+
+body.light .verify-btn.verified {
+    background: #059669;
+    border-color: #10b981;
+    color: #ffffff;
 }
 
 
@@ -622,7 +644,10 @@ body.light .location-btn:hover {
 
 @media (max-width: 420px) {
 
-    .otp-row,
+    .otp-row {
+        flex-direction: column;
+    }
+
     .location-row {
         grid-template-columns: 1fr;
     }

@@ -518,10 +518,69 @@ body {
     transition: .2s ease;
 }
 
-.login-btn:hover {
+.login-btn:hover:not(:disabled) {
     background: #2563d8;
 
     transform: translateY(-1px);
+}
+
+.login-btn:disabled {
+    opacity: .68;
+    cursor: not-allowed;
+    transform: none;
+}
+
+.verify-btn {
+    height: 43px;
+    padding: 0 13px;
+    white-space: nowrap;
+
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+
+    border: 1px solid #25518a;
+    border-radius: 8px;
+
+    background: #102c50;
+    color: var(--blue-light);
+
+    font-family: inherit;
+    font-size: 10px;
+    font-weight: 600;
+
+    cursor: pointer;
+    transition: .2s ease;
+}
+
+.verify-btn:hover:not(:disabled) {
+    background: #173b67;
+    border-color: var(--blue);
+}
+
+.verify-btn:disabled {
+    opacity: .68;
+    cursor: not-allowed;
+}
+
+.otp-row {
+    display: flex;
+    gap: 8px;
+}
+
+.otp-row .input-box {
+    flex: 1;
+}
+
+.field-note {
+    display: block;
+    margin-top: 6px;
+
+    color: var(--muted);
+    font-size: 10px;
+    line-height: 1.45;
+    word-break: break-word;
 }
 
 
@@ -583,6 +642,20 @@ body.light .brand-icon {
     border-color: #c9def8;
 }
 
+body.light .verify-btn {
+    background: #edf5ff;
+    border-color: #c9def8;
+    color: #2563eb;
+}
+
+body.light .verify-btn:hover:not(:disabled) {
+    background: #e1efff;
+}
+
+body.light .modal-overlay {
+    background: rgba(15, 23, 42, 0.45);
+}
+
 
 /* ================= RESPONSIVE ================= */
 
@@ -628,6 +701,16 @@ body.light .brand-icon {
 
     .tab-text span {
         display: none;
+    }
+}
+
+@media (max-width: 420px) {
+    .otp-row {
+        flex-direction: column;
+    }
+
+    .verify-btn {
+        width: 100%;
     }
 }
 /* ================= ADMIN LOGIN FIELDS ================= */

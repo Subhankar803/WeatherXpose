@@ -251,6 +251,8 @@
                                 type="text"
                                 id="userOtp"
                                 maxlength="6"
+                                inputmode="numeric"
+                                autocomplete="one-time-code"
                                 placeholder="Enter 6-digit OTP">
 
                         </div>
@@ -477,6 +479,16 @@
                             placeholder="Enter authorized code"
                             required>
 
+                        <button
+                            type="button"
+                            class="password-toggle"
+                            data-target="authorizedCode"
+                            aria-label="Toggle authorized code visibility">
+
+                            <i class="fas fa-eye"></i>
+
+                        </button>
+
                     </div>
 
                 </div>
@@ -499,6 +511,8 @@
                                 type="text"
                                 id="adminOtp"
                                 maxlength="6"
+                                inputmode="numeric"
+                                autocomplete="one-time-code"
                                 placeholder="Enter 6-digit OTP">
 
                         </div>

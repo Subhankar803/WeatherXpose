@@ -177,6 +177,7 @@
                 type="email"
                 id="loginEmail"
                 placeholder="Enter your email"
+                autocomplete="email"
                 required>
 
         </div>
@@ -199,6 +200,7 @@
                 type="password"
                 id="loginPassword"
                 placeholder="Enter your password"
+                autocomplete="current-password"
                 required>
 
             <button
@@ -363,10 +365,10 @@
                 <!-- Step 1: Email & Send OTP -->
                 <div class="form-group">
                     <label for="forgotEmail">Registered Email</label>
-                    <div style="display: flex; gap: 8px;">
-                        <div class="input-box" style="flex: 1;">
+                    <div class="otp-row">
+                        <div class="input-box">
                             <i class="fas fa-envelope"></i>
-                            <input type="email" id="forgotEmail" placeholder="Enter your registered email" required>
+                            <input type="email" id="forgotEmail" placeholder="Enter your registered email" autocomplete="email" required>
                         </div>
                         <button type="button" class="verify-btn" id="sendForgotOtpBtn">
                             <i class="fas fa-paper-plane"></i>
@@ -379,8 +381,8 @@
                 <div class="form-group">
                     <label for="forgotOtp">6-Digit Verification Code</label>
                     <div class="input-box">
-                        <i class="fas fa-shield-cat"></i>
-                        <input type="text" id="forgotOtp" maxlength="6" placeholder="Enter 6-digit OTP" required>
+                        <i class="fas fa-shield-halved"></i>
+                        <input type="text" id="forgotOtp" maxlength="6" inputmode="numeric" autocomplete="one-time-code" placeholder="Enter 6-digit OTP" required>
                     </div>
                 </div>
 
@@ -388,7 +390,10 @@
                     <label for="forgotNewPassword">New Password</label>
                     <div class="input-box">
                         <i class="fas fa-lock"></i>
-                        <input type="password" id="forgotNewPassword" placeholder="Enter new password (min 6 chars)" required>
+                        <input type="password" id="forgotNewPassword" placeholder="Enter new password (min 6 chars)" autocomplete="new-password" required>
+                        <button type="button" class="password-toggle" data-target="forgotNewPassword" aria-label="Toggle new password visibility">
+                            <i class="fas fa-eye"></i>
+                        </button>
                     </div>
                 </div>
 
@@ -396,7 +401,10 @@
                     <label for="forgotConfirmPassword">Confirm New Password</label>
                     <div class="input-box">
                         <i class="fas fa-lock"></i>
-                        <input type="password" id="forgotConfirmPassword" placeholder="Confirm new password" required>
+                        <input type="password" id="forgotConfirmPassword" placeholder="Confirm new password" autocomplete="new-password" required>
+                        <button type="button" class="password-toggle" data-target="forgotConfirmPassword" aria-label="Toggle confirm password visibility">
+                            <i class="fas fa-eye"></i>
+                        </button>
                     </div>
                 </div>
 

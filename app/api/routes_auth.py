@@ -228,23 +228,33 @@ def register_user(payload: UserRegisterRequest, db: Session = Depends(get_db)):
     db.commit()
     db.refresh(user)
 
-    # Initialize CitizenPortal Source record for trust tracking
-    portal_src = Source(
-        Username=user.Email,
-        Source_Name=user.Name,
-        Platform="CitizenPortal",
-        Trust_Status="GREY",
-        Total_Reports=0,
-        Fake_Reports=0,
-        Warnings_Count=0,
-        Total_Claims=0,
-        True_Claims=0,
-        False_Claims=0,
-        Trust_Score=50.0,
-        First_Seen=datetime.utcnow(),
-        Last_Seen=datetime.utcnow(),
-    )
-    db.add(portal_src)
+    # Initialize CitizenPortal Source record for trust tracking (reuse if pre-existing)
+    existing_src = db.query(Source).filter(
+        Source.Username == user.Email,
+        Source.Platform == "CitizenPortal",
+    ).first()
+    if existing_src:
+        existing_src.Source_Name = user.Name
+        existing_src.Last_Seen = datetime.utcnow()
+        trust_status = existing_src.Trust_Status or "GREY"
+    else:
+        portal_src = Source(
+            Username=user.Email,
+            Source_Name=user.Name,
+            Platform="CitizenPortal",
+            Trust_Status="GREY",
+            Total_Reports=0,
+            Fake_Reports=0,
+            Warnings_Count=0,
+            Total_Claims=0,
+            True_Claims=0,
+            False_Claims=0,
+            Trust_Score=50.0,
+            First_Seen=datetime.utcnow(),
+            Last_Seen=datetime.utcnow(),
+        )
+        db.add(portal_src)
+        trust_status = "GREY"
     db.commit()
 
     # 5. Generate JWT access token
@@ -261,7 +271,7 @@ def register_user(payload: UserRegisterRequest, db: Session = Depends(get_db)):
             "name": user.Name,
             "email": user.Email,
             "location": user.Location,
-            "trust_status": "GREY",
+            "trust_status": trust_status,
             "created_at": user.Created_at.isoformat() if user.Created_at else None,
         },
     )

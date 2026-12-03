@@ -142,172 +142,169 @@ if (getLocationBtn) {
     });
 }
 
-/* ================= OTP COOLDOWN HELPER ================= */
+/* ================= OTP COOLDOWN & CONTROLS HELPER ================= */
 
-function startOtpCooldown(buttonElement, durationSeconds = 30) {
+function startOtpCooldown(buttonElement, durationSeconds = 30, onComplete = null) {
     let remaining = durationSeconds;
     buttonElement.disabled = true;
 
-    const originalHtml = buttonElement.innerHTML;
     const interval = setInterval(() => {
-        buttonElement.innerHTML = `<i class="fas fa-clock"></i> ${remaining}s`;
+        buttonElement.innerHTML = `<i class="fas fa-clock"></i> <span>${remaining}s</span>`;
         remaining--;
 
         if (remaining < 0) {
             clearInterval(interval);
             buttonElement.disabled = false;
-            buttonElement.innerHTML = originalHtml;
+            buttonElement.innerHTML = '<i class="fas fa-paper-plane"></i> <span>Resend OTP</span>';
+            if (onComplete) onComplete();
         }
     }, 1000);
 
     return interval;
 }
 
-/* ================= USER OTP DISPATCH & VERIFY ================= */
+function setupEmailOtpControls({ emailInputId, otpInputId, sendBtn, verifyBtn, msgEl, timerGetter, timerSetter, onVerifiedChange }) {
+    const emailInput = document.getElementById(emailInputId);
+    const otpInput = document.getElementById(otpInputId);
+    let lastSentEmail = null;
 
-if (userSendOtpBtn) {
-    userSendOtpBtn.addEventListener("click", async function () {
-        const email = document.getElementById("userEmail").value.trim().toLowerCase();
-        if (!email || !email.includes("@")) {
-            userOtpMessage.textContent = "Please enter a valid email address first.";
-            userOtpMessage.style.color = "#fb7185";
-            return;
+    function resetVerifyState() {
+        onVerifiedChange(false);
+        if (verifyBtn) {
+            verifyBtn.disabled = false;
+            verifyBtn.classList.remove("verified");
+            verifyBtn.innerHTML = '<i class="fas fa-check"></i> <span>Verify</span>';
         }
+    }
 
-        userSendOtpBtn.disabled = true;
-        userSendOtpBtn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Sending...';
-        userOtpMessage.textContent = "Sending verification code...";
-        userOtpMessage.style.color = "#94a3b8";
+    if (otpInput) {
+        otpInput.addEventListener("input", function () {
+            this.value = this.value.replace(/\D/g, "").slice(0, 6);
+            resetVerifyState();
+        });
+    }
 
-        try {
-            const res = await AuthAPI.sendEmailOtp(email);
-            userOtpMessage.textContent = `Verification code sent to ${email} (valid 10 mins).`;
-            userOtpMessage.style.color = "#34d399";
-            showNotice(`OTP dispatched to ${email}`, "success");
-            userCooldownTimer = startOtpCooldown(userSendOtpBtn, res.cooldown_seconds || 30);
-        } catch (err) {
-            userSendOtpBtn.disabled = false;
-            userSendOtpBtn.innerHTML = '<i class="fas fa-paper-plane"></i> Send OTP';
-            userOtpMessage.textContent = err.message || "Failed to send OTP.";
-            userOtpMessage.style.color = "#fb7185";
-            showNotice(err.message || "Failed to send OTP", "error");
-        }
-    });
+    if (emailInput) {
+        emailInput.addEventListener("input", function () {
+            const current = this.value.trim().toLowerCase();
+            if (lastSentEmail && lastSentEmail !== current) {
+                lastSentEmail = null;
+                const activeTimer = timerGetter();
+                if (activeTimer) {
+                    clearInterval(activeTimer);
+                    timerSetter(null);
+                }
+                if (sendBtn) {
+                    sendBtn.disabled = false;
+                    sendBtn.innerHTML = '<i class="fas fa-paper-plane"></i> <span>Send OTP</span>';
+                }
+            }
+            resetVerifyState();
+        });
+    }
+
+    if (sendBtn) {
+        sendBtn.addEventListener("click", async function () {
+            const email = emailInput ? emailInput.value.trim().toLowerCase() : "";
+            if (!email || !email.includes("@")) {
+                msgEl.textContent = "Please enter a valid email address first.";
+                msgEl.style.color = "#fb7185";
+                return;
+            }
+
+            const activeTimer = timerGetter();
+            if (activeTimer) {
+                clearInterval(activeTimer);
+                timerSetter(null);
+            }
+
+            const isResend = lastSentEmail === email;
+            sendBtn.disabled = true;
+            sendBtn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> <span>Sending...</span>';
+            msgEl.textContent = "Sending verification code...";
+            msgEl.style.color = "#94a3b8";
+
+            try {
+                const res = isResend
+                    ? await AuthAPI.resendEmailOtp(email)
+                    : await AuthAPI.sendEmailOtp(email);
+                lastSentEmail = email;
+                msgEl.textContent = `Verification code sent to ${email} (valid 10 mins).`;
+                msgEl.style.color = "#34d399";
+                showNotice(`OTP dispatched to ${email}`, "success");
+                const timer = startOtpCooldown(sendBtn, res.cooldown_seconds || 30, () => timerSetter(null));
+                timerSetter(timer);
+            } catch (err) {
+                sendBtn.disabled = false;
+                sendBtn.innerHTML = isResend
+                    ? '<i class="fas fa-paper-plane"></i> <span>Resend OTP</span>'
+                    : '<i class="fas fa-paper-plane"></i> <span>Send OTP</span>';
+                msgEl.textContent = err.message || "Failed to send OTP.";
+                msgEl.style.color = "#fb7185";
+                showNotice(err.message || "Failed to send OTP", "error");
+            }
+        });
+    }
+
+    if (verifyBtn) {
+        verifyBtn.addEventListener("click", async function () {
+            const email = emailInput ? emailInput.value.trim().toLowerCase() : "";
+            const otp = otpInput ? otpInput.value.trim() : "";
+
+            if (!email || !email.includes("@")) {
+                msgEl.textContent = "Please enter your email.";
+                msgEl.style.color = "#fb7185";
+                return;
+            }
+
+            if (!/^\d{6}$/.test(otp)) {
+                msgEl.textContent = "Please enter a valid 6-digit OTP.";
+                msgEl.style.color = "#fb7185";
+                return;
+            }
+
+            verifyBtn.disabled = true;
+            verifyBtn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> <span>Checking...</span>';
+
+            try {
+                await AuthAPI.verifyOtp(email, otp);
+                onVerifiedChange(true);
+                msgEl.textContent = "Email OTP verified successfully!";
+                msgEl.style.color = "#34d399";
+                verifyBtn.classList.add("verified");
+                verifyBtn.innerHTML = '<i class="fas fa-check-circle"></i> <span>Verified</span>';
+                showNotice("Email verified successfully!", "success");
+            } catch (err) {
+                resetVerifyState();
+                msgEl.textContent = err.message || "Invalid or expired OTP.";
+                msgEl.style.color = "#fb7185";
+                showNotice(err.message || "Invalid OTP code", "error");
+            }
+        });
+    }
 }
 
-if (userVerifyOtp) {
-    userVerifyOtp.addEventListener("click", async function () {
-        const email = document.getElementById("userEmail").value.trim().toLowerCase();
-        const otp = document.getElementById("userOtp").value.trim();
+setupEmailOtpControls({
+    emailInputId: "userEmail",
+    otpInputId: "userOtp",
+    sendBtn: userSendOtpBtn,
+    verifyBtn: userVerifyOtp,
+    msgEl: userOtpMessage,
+    timerGetter: () => userCooldownTimer,
+    timerSetter: (t) => { userCooldownTimer = t; },
+    onVerifiedChange: (v) => { isUserOtpVerified = v; },
+});
 
-        if (!email || !email.includes("@")) {
-            userOtpMessage.textContent = "Please enter your email.";
-            userOtpMessage.style.color = "#fb7185";
-            return;
-        }
-
-        if (otp.length !== 6) {
-            userOtpMessage.textContent = "Please enter a valid 6-digit OTP.";
-            userOtpMessage.style.color = "#fb7185";
-            return;
-        }
-
-        userVerifyOtp.disabled = true;
-        userVerifyOtp.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Checking...';
-
-        try {
-            await AuthAPI.verifyOtp(email, otp);
-            isUserOtpVerified = true;
-            userOtpMessage.textContent = "Email OTP verified successfully!";
-            userOtpMessage.style.color = "#34d399";
-            userVerifyOtp.innerHTML = '<i class="fas fa-check-circle"></i> Verified';
-            userVerifyOtp.style.background = "#065f46";
-            userVerifyOtp.style.borderColor = "#10b981";
-            userVerifyOtp.style.color = "#ffffff";
-            showNotice("Email verified successfully!", "success");
-        } catch (err) {
-            isUserOtpVerified = false;
-            userVerifyOtp.disabled = false;
-            userVerifyOtp.innerHTML = '<i class="fas fa-check"></i> Verify';
-            userOtpMessage.textContent = err.message || "Invalid or expired OTP.";
-            userOtpMessage.style.color = "#fb7185";
-            showNotice(err.message || "Invalid OTP code", "error");
-        }
-    });
-}
-
-/* ================= ADMIN OTP DISPATCH & VERIFY ================= */
-
-if (adminSendOtpBtn) {
-    adminSendOtpBtn.addEventListener("click", async function () {
-        const email = document.getElementById("adminEmail").value.trim().toLowerCase();
-        if (!email || !email.includes("@")) {
-            adminOtpMessage.textContent = "Please enter a valid email address first.";
-            adminOtpMessage.style.color = "#fb7185";
-            return;
-        }
-
-        adminSendOtpBtn.disabled = true;
-        adminSendOtpBtn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Sending...';
-        adminOtpMessage.textContent = "Sending verification code...";
-        adminOtpMessage.style.color = "#94a3b8";
-
-        try {
-            const res = await AuthAPI.sendEmailOtp(email);
-            adminOtpMessage.textContent = `Verification code sent to ${email} (valid 10 mins).`;
-            adminOtpMessage.style.color = "#34d399";
-            showNotice(`OTP dispatched to ${email}`, "success");
-            adminCooldownTimer = startOtpCooldown(adminSendOtpBtn, res.cooldown_seconds || 30);
-        } catch (err) {
-            adminSendOtpBtn.disabled = false;
-            adminSendOtpBtn.innerHTML = '<i class="fas fa-paper-plane"></i> Send OTP';
-            adminOtpMessage.textContent = err.message || "Failed to send OTP.";
-            adminOtpMessage.style.color = "#fb7185";
-            showNotice(err.message || "Failed to send OTP", "error");
-        }
-    });
-}
-
-if (adminVerifyOtp) {
-    adminVerifyOtp.addEventListener("click", async function () {
-        const email = document.getElementById("adminEmail").value.trim().toLowerCase();
-        const otp = document.getElementById("adminOtp").value.trim();
-
-        if (!email || !email.includes("@")) {
-            adminOtpMessage.textContent = "Please enter your email.";
-            adminOtpMessage.style.color = "#fb7185";
-            return;
-        }
-
-        if (otp.length !== 6) {
-            adminOtpMessage.textContent = "Please enter a valid 6-digit OTP.";
-            adminOtpMessage.style.color = "#fb7185";
-            return;
-        }
-
-        adminVerifyOtp.disabled = true;
-        adminVerifyOtp.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Checking...';
-
-        try {
-            await AuthAPI.verifyOtp(email, otp);
-            isAdminOtpVerified = true;
-            adminOtpMessage.textContent = "Email OTP verified successfully!";
-            adminOtpMessage.style.color = "#34d399";
-            adminVerifyOtp.innerHTML = '<i class="fas fa-check-circle"></i> Verified';
-            adminVerifyOtp.style.background = "#065f46";
-            adminVerifyOtp.style.borderColor = "#10b981";
-            adminVerifyOtp.style.color = "#ffffff";
-            showNotice("Email verified successfully!", "success");
-        } catch (err) {
-            isAdminOtpVerified = false;
-            adminVerifyOtp.disabled = false;
-            adminVerifyOtp.innerHTML = '<i class="fas fa-check"></i> Verify';
-            adminOtpMessage.textContent = err.message || "Invalid or expired OTP.";
-            adminOtpMessage.style.color = "#fb7185";
-            showNotice(err.message || "Invalid OTP code", "error");
-        }
-    });
-}
+setupEmailOtpControls({
+    emailInputId: "adminEmail",
+    otpInputId: "adminOtp",
+    sendBtn: adminSendOtpBtn,
+    verifyBtn: adminVerifyOtp,
+    msgEl: adminOtpMessage,
+    timerGetter: () => adminCooldownTimer,
+    timerSetter: (t) => { adminCooldownTimer = t; },
+    onVerifiedChange: (v) => { isAdminOtpVerified = v; },
+});
 
 /* ================= USER REGISTRATION SUBMIT ================= */
 

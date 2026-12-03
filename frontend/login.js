@@ -41,6 +41,22 @@ const resetPasswordBtn = document.getElementById("resetPasswordBtn");
 
 /* ================= CURRENT ROLE ================= */
 let currentRole = "user";
+let forgotCooldownTimer = null;
+let forgotOtpSentForEmail = null;
+
+function setRememberedEmailState(role) {
+    const key = role === "admin"
+        ? "weatherxpose-saved-admin-email"
+        : "weatherxpose-saved-user-email";
+    const legacyKey = role === "admin"
+        ? "weatherxpose-admin-email"
+        : "weatherxpose-user-email";
+    const remembered = localStorage.getItem(key) || localStorage.getItem(legacyKey) || "";
+    loginEmail.value = remembered;
+    if (rememberMe) {
+        rememberMe.checked = !!localStorage.getItem(key);
+    }
+}
 
 /* ================= USER / ADMIN SWITCH ================= */
 
@@ -65,10 +81,7 @@ function setLoginRole(role) {
             <span>Login as Admin</span>
         `;
 
-        const savedAdminEmail = localStorage.getItem("weatherxpose-admin-email");
-        if (savedAdminEmail) {
-            loginEmail.value = savedAdminEmail;
-        }
+        setRememberedEmailState("admin");
     } else {
         adminTab.classList.remove("active");
         userTab.classList.add("active");
@@ -87,10 +100,7 @@ function setLoginRole(role) {
             <span>Login as User</span>
         `;
 
-        const savedUserEmail = localStorage.getItem("weatherxpose-user-email");
-        if (savedUserEmail) {
-            loginEmail.value = savedUserEmail;
-        }
+        setRememberedEmailState("user");
     }
 }
 
@@ -117,6 +127,21 @@ passwordToggle.addEventListener("click", function () {
         loginPassword.type = "password";
         passwordToggle.innerHTML = '<i class="fas fa-eye"></i>';
     }
+});
+
+document.querySelectorAll("#forgotPasswordModal .password-toggle").forEach(function (button) {
+    button.addEventListener("click", function () {
+        const input = document.getElementById(button.dataset.target);
+        const icon = button.querySelector("i");
+        if (!input || !icon) return;
+        if (input.type === "password") {
+            input.type = "text";
+            icon.classList.replace("fa-eye", "fa-eye-slash");
+        } else {
+            input.type = "password";
+            icon.classList.replace("fa-eye-slash", "fa-eye");
+        }
+    });
 });
 
 /* ================= LOGIN FORM SUBMISSION ================= */
@@ -159,6 +184,11 @@ loginForm.addEventListener("submit", async function (event) {
             localStorage.setItem("weatherxpose-admin-permission", result.account_info?.permission_level || selectedRole);
             localStorage.setItem("weatherxpose-user-name", result.account_info?.name || "Admin");
             localStorage.setItem("weatherxpose-admin-name", result.account_info?.name || "Admin");
+            if (rememberMe && rememberMe.checked) {
+                localStorage.setItem("weatherxpose-saved-admin-email", email);
+            } else {
+                localStorage.removeItem("weatherxpose-saved-admin-email");
+            }
 
             showNotice(`Welcome back, ${result.account_info?.name || 'Administrator'}!`, "success");
 
@@ -181,6 +211,11 @@ loginForm.addEventListener("submit", async function (event) {
             if (result.account_info?.location) {
                 localStorage.setItem("weatherxpose-location", result.account_info.location);
             }
+            if (rememberMe && rememberMe.checked) {
+                localStorage.setItem("weatherxpose-saved-user-email", email);
+            } else {
+                localStorage.removeItem("weatherxpose-saved-user-email");
+            }
 
             showNotice(`Welcome back, ${result.account_info?.name || 'Citizen'}!`, "success");
 
@@ -201,14 +236,68 @@ loginForm.addEventListener("submit", async function (event) {
 
 /* ================= FORGOT PASSWORD FLOW ================= */
 
+function stopForgotCooldown(label = "Send OTP") {
+    if (forgotCooldownTimer) {
+        clearInterval(forgotCooldownTimer);
+        forgotCooldownTimer = null;
+    }
+    if (sendForgotOtpBtn) {
+        sendForgotOtpBtn.disabled = false;
+        sendForgotOtpBtn.innerHTML = `<i class="fas fa-paper-plane"></i><span>${label}</span>`;
+    }
+}
+
+function resetForgotModalFields() {
+    if (forgotOtp) forgotOtp.value = "";
+    if (forgotNewPassword) forgotNewPassword.value = "";
+    if (forgotConfirmPassword) forgotConfirmPassword.value = "";
+    document.querySelectorAll("#forgotPasswordModal .password-toggle").forEach(function (button) {
+        const input = document.getElementById(button.dataset.target);
+        const icon = button.querySelector("i");
+        if (input) input.type = "password";
+        if (icon) {
+            icon.classList.remove("fa-eye-slash");
+            icon.classList.add("fa-eye");
+        }
+    });
+    if (forgotStatusMsg) {
+        forgotStatusMsg.textContent = "";
+        forgotStatusMsg.style.color = "";
+    }
+}
+
+if (forgotOtp) {
+    forgotOtp.addEventListener("input", function () {
+        this.value = this.value.replace(/\D/g, "").slice(0, 6);
+    });
+}
+
+if (forgotEmail) {
+    forgotEmail.addEventListener("input", function () {
+        const email = this.value.trim().toLowerCase();
+        if (forgotOtpSentForEmail && forgotOtpSentForEmail !== email) {
+            forgotOtpSentForEmail = null;
+            stopForgotCooldown("Send OTP");
+        }
+        if (forgotStatusMsg) {
+            forgotStatusMsg.textContent = "";
+            forgotStatusMsg.style.color = "";
+        }
+    });
+}
+
 if (forgotPassword) {
     forgotPassword.addEventListener("click", function (event) {
         event.preventDefault();
-        if (loginEmail.value) {
-            forgotEmail.value = loginEmail.value.trim();
+        resetForgotModalFields();
+        const typedEmail = loginEmail.value ? loginEmail.value.trim() : "";
+        if (typedEmail) {
+            forgotEmail.value = typedEmail;
+        }
+        if (!forgotCooldownTimer) {
+            stopForgotCooldown(forgotOtpSentForEmail === typedEmail.toLowerCase() ? "Resend OTP" : "Send OTP");
         }
         forgotPasswordModal.classList.add("show");
-        forgotStatusMsg.textContent = "";
     });
 }
 
@@ -236,34 +325,41 @@ if (sendForgotOtpBtn) {
             return;
         }
 
+        if (forgotCooldownTimer) {
+            clearInterval(forgotCooldownTimer);
+            forgotCooldownTimer = null;
+        }
+
+        const isResend = forgotOtpSentForEmail === email;
         sendForgotOtpBtn.disabled = true;
-        sendForgotOtpBtn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Sending...';
+        sendForgotOtpBtn.innerHTML = '<i class="fas fa-spinner fa-spin"></i><span>Sending...</span>';
         forgotStatusMsg.textContent = "Checking account and sending reset code...";
         forgotStatusMsg.style.color = "#94a3b8";
 
         try {
-            const res = await AuthAPI.forgotPassword(email);
+            const res = isResend
+                ? await AuthAPI.resendForgotPasswordOtp(email)
+                : await AuthAPI.forgotPassword(email);
+            forgotOtpSentForEmail = email;
             forgotStatusMsg.textContent = `Reset OTP code sent to ${email} (valid 10 mins).`;
             forgotStatusMsg.style.color = "#34d399";
             showNotice("Password reset code sent to email!", "success");
 
             // Cooldown timer
             let cd = res.cooldown_seconds || 30;
-            const timer = setInterval(() => {
-                sendForgotOtpBtn.innerHTML = `<i class="fas fa-clock"></i> ${cd}s`;
+            forgotCooldownTimer = setInterval(() => {
+                sendForgotOtpBtn.innerHTML = `<i class="fas fa-clock"></i><span>${cd}s</span>`;
                 cd--;
                 if (cd < 0) {
-                    clearInterval(timer);
-                    sendForgotOtpBtn.disabled = false;
-                    sendForgotOtpBtn.innerHTML = '<i class="fas fa-paper-plane"></i> Send OTP';
+                    stopForgotCooldown("Resend OTP");
                 }
             }, 1000);
         } catch (err) {
-            sendForgotOtpBtn.disabled = false;
-            sendForgotOtpBtn.innerHTML = '<i class="fas fa-paper-plane"></i> Send OTP';
-            forgotStatusMsg.textContent = err.message || "Failed to dispatch reset code.";
+            stopForgotCooldown(forgotOtpSentForEmail === email ? "Resend OTP" : "Send OTP");
+            const msg = err.message || "Failed to dispatch reset code.";
+            forgotStatusMsg.textContent = msg;
             forgotStatusMsg.style.color = "#fb7185";
-            showNotice(err.message || "Account not found", "error");
+            showNotice(msg, "error");
         }
     });
 }
@@ -318,9 +414,12 @@ if (forgotPasswordForm) {
             // Pre-fill email into login form and close modal
             loginEmail.value = email;
             loginPassword.value = "";
+            forgotOtpSentForEmail = null;
+            stopForgotCooldown("Send OTP");
 
             setTimeout(() => {
                 forgotPasswordModal.classList.remove("show");
+                resetForgotModalFields();
                 resetPasswordBtn.disabled = false;
                 resetPasswordBtn.innerHTML = '<i class="fas fa-check-double"></i><span>Reset Password</span>';
             }, 1500);

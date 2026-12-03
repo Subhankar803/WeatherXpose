@@ -76,8 +76,16 @@ def evaluate_verification_signals(
     if date_str:
         atmo_key += f"_{date_str}"
 
+    is_historical_date = bool(parsed_dt and (datetime.utcnow() - parsed_dt).total_seconds() > 3 * 86400)
+
     cached_atmo = get_cached_telemetry(atmo_key)
-    if cached_atmo and isinstance(cached_atmo, dict) and "points" in cached_atmo:
+    if (
+        cached_atmo
+        and isinstance(cached_atmo, dict)
+        and "points" in cached_atmo
+        and "outside 10-day" not in str(cached_atmo.get("status", ""))
+        and "currently unavailable" not in str(cached_atmo.get("status", ""))
+    ):
         atmo_points = int(cached_atmo.get("points", 5))
         atmo_status = str(cached_atmo.get("status", ""))
         atmospheric_passed = bool(cached_atmo.get("passed", False))
@@ -87,7 +95,7 @@ def evaluate_verification_signals(
         windy_hint = bool(windy_eval.get("passed", False))
         is_outside_window = bool(windy_eval.get("is_historical_outside_window", False))
 
-        ow_data = get_city_current_weather(city)
+        ow_data = get_city_current_weather(city) if not is_historical_date else None
         ow_corroborates = False
         ow_severity_pts = 0
         if ow_data:
@@ -193,24 +201,29 @@ def evaluate_verification_signals(
             atmo_points = windy_pts
             atmo_status = windy_eval.get("windy_hint") or windy_eval.get("status", "")
 
-            # If live OpenWeather station also corroborates, elevate score if higher
-            if ow_corroborates:
+            # If live OpenWeather/Open-Meteo station also corroborates, elevate score if higher
+            if ow_corroborates and ow_data:
                 if ow_severity_pts > atmo_points:
                     atmo_points = min(15, max(atmo_points, ow_severity_pts))
                 elif atmo_points < 14:
                     atmo_points = min(15, atmo_points + 2)
                 atmo_status += f" | Live Station: {ow_data.get('condition')} ({ow_data.get('precipitation_mm')}mm rain, {ow_data.get('wind_speed_kmh')} km/h wind)"
 
+            if hist_corroborates and hist_points > atmo_points:
+                atmo_points = min(15, hist_points)
+                atmo_status += f" | Corroborated by {', '.join(hist_sources)}"
+
             atmospheric_passed = atmo_points > 5
 
         atmo_points = max(5, min(15, atmo_points))
 
-        set_cached_telemetry(atmo_key, {
-            "points": atmo_points,
-            "status": atmo_status,
-            "passed": atmospheric_passed,
-            "windy_hint": bool(windy_hint),
-        }, ttl_seconds=1800)
+        if "currently unavailable" not in atmo_status:
+            set_cached_telemetry(atmo_key, {
+                "points": atmo_points,
+                "status": atmo_status,
+                "passed": atmospheric_passed,
+                "windy_hint": bool(windy_hint),
+            }, ttl_seconds=1800)
 
     # Check if the claimed hazard is a geophysical event (Earthquake / Tremor / Seismic)
     is_earthquake_claim = any(k in (event_type or "").lower() for k in ["earthquake", "earth quack", "quake", "tremor", "seismic", "richter"])
@@ -253,7 +266,16 @@ def evaluate_verification_signals(
         )
         set_cached_telemetry(imd_cache_key, imd_warning, ttl_seconds=900)
 
-    if imd_warning.get("has_warning"):
+    if is_historical_date and not imd_warning.get("is_contradicted"):
+        score_sum += 0
+        breakdown.append({
+            "signal": "IMD Official Gov Bulletin",
+            "weight": "+0",
+            "points": 0,
+            "passed": bool(atmospheric_passed),
+            "status": f"Historical date {date_str} outside live IMD nowcast window (neutral: 0 pts)",
+        })
+    elif imd_warning.get("has_warning"):
         tier = imd_warning.get("match_tier", "direct_district")
         pts = 30 if tier in ["direct_district", "metro_alias", "proximity", "seismic_official"] else 25
         score_sum += pts

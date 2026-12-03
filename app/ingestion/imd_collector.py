@@ -9,6 +9,7 @@ Integrates with:
 import logging
 import xml.etree.ElementTree as ET
 from datetime import datetime
+from email.utils import parsedate_to_datetime
 from typing import List, Dict, Any, Optional
 import requests
 
@@ -103,6 +104,7 @@ class IMDCollector(BaseCollector):
         self._cached_alerts: List[Dict[str, Any]] = []
         self._last_fetch_time: Optional[datetime] = None
         self._cache_ttl_seconds = 300  # 5 minutes cache
+        self._live_feed_ok: bool = False
 
     def fetch_live_alerts(self, force_refresh: bool = False) -> List[Dict[str, Any]]:
         """
@@ -136,12 +138,15 @@ class IMDCollector(BaseCollector):
                             continue
 
                         desc_lower = desc.lower()
-                        # Detect hazard type
+                        if any(nw in desc_lower for nw in ["no weather", "no warning", "nil warning"]):
+                            continue
+
+                        # Detect hazard type strictly from IMD description
                         if "thunder" in desc_lower:
                             event_guess = "thunderstorm"
                         elif "lightning" in desc_lower:
                             event_guess = "lightning"
-                        elif "rain" in desc_lower or "precipitation" in desc_lower:
+                        elif any(w in desc_lower for w in ["rain", "precipitation", "drizzle", "shower", "monsoon", "waterlog", "flood"]):
                             event_guess = "rainfall"
                         elif "cyclone" in desc_lower or "gale" in desc_lower:
                             event_guess = "cyclone"
@@ -151,8 +156,10 @@ class IMDCollector(BaseCollector):
                             event_guess = "heatwave"
                         elif "fog" in desc_lower or "mist" in desc_lower:
                             event_guess = "fog"
+                        elif "cold" in desc_lower or "frost" in desc_lower:
+                            event_guess = "coldwave"
                         else:
-                            event_guess = "rainfall"
+                            event_guess = "general"
 
                         # Detect severity
                         if any(w in desc_lower for w in ["extremely heavy", "violent", "very severe"]):
@@ -195,16 +202,39 @@ class IMDCollector(BaseCollector):
                         })
 
                 if alerts:
+                    # Drop stale entries older than 48h relative to the newest alert in the feed
+                    parsed_dates = []
+                    for a in alerts:
+                        try:
+                            dt = parsedate_to_datetime(a["timestamp"].strip())
+                            parsed_dates.append(dt.replace(tzinfo=None) if dt.tzinfo else dt)
+                        except Exception:
+                            parsed_dates.append(None)
+                    valid_dts = [d for d in parsed_dates if d is not None]
+                    if valid_dts:
+                        newest_dt = max(valid_dts)
+                        fresh_alerts = [
+                            a for a, dt in zip(alerts, parsed_dates)
+                            if dt is None or (newest_dt - dt).total_seconds() <= 48 * 3600
+                        ]
+                        if fresh_alerts:
+                            alerts = fresh_alerts
+
                     self._cached_alerts = alerts
                     self._last_fetch_time = now
-                    logger.info(f"[imd_collector] Successfully fetched {len(alerts)} live IMD district alerts.")
+                    self._live_feed_ok = True
+                    logger.info(f"[imd_collector] Successfully fetched {len(alerts)} active IMD district alerts.")
                     return alerts
+                elif channel is not None:
+                    self._live_feed_ok = True
+                    return []
         except Exception as e:
             logger.warning(f"[imd_collector] Live IMD RSS fetch notice: {e}")
 
-        # Return cached if available, else fallback
+        # Return cached if available, else fallback only when live feed is unreachable
         if self._cached_alerts:
             return self._cached_alerts
+        self._live_feed_ok = False
         return self._get_fallback_imd_bulletins()
 
     def fetch(self) -> List[Dict[str, Any]]:
@@ -330,25 +360,26 @@ class IMDCollector(BaseCollector):
                 "match_tier": "state_regional",
             }
 
-        # 5. Regional Met Centre Seasonal Bulletins (Hazard-Compatible)
-        fallback_bulletins = self._get_fallback_imd_bulletins()
-        for b in fallback_bulletins:
-            b_city = (b.get("city") or "").lower()
-            b_state = (b.get("state") or "").lower()
-            if (
-                (city_clean == b_city or city_clean in b_city or b_city in city_clean or (resolved_state and state_lower == b_state))
-                and is_hazard_compatible(event_type, b.get("event_type_guess"), b.get("raw_text"))
-            ):
-                return {
-                    "has_warning": True,
-                    "warning_type": b.get("event_type_guess"),
-                    "severity": b.get("severity", "Orange"),
-                    "text": b.get("raw_text"),
-                    "district": b.get("city"),
-                    "timestamp": b.get("timestamp"),
-                    "source": "IMD Regional Met Centre Bulletin",
-                    "match_tier": "fallback_bulletin",
-                }
+        # 5. Regional Met Centre Bulletins (ONLY when live IMD feed is offline/unreachable)
+        if not self._live_feed_ok:
+            fallback_bulletins = self._get_fallback_imd_bulletins()
+            for b in fallback_bulletins:
+                b_city = (b.get("city") or "").lower()
+                b_state = (b.get("state") or "").lower()
+                if (
+                    (city_clean == b_city or city_clean in b_city or b_city in city_clean or (resolved_state and state_lower == b_state))
+                    and is_hazard_compatible(event_type, b.get("event_type_guess"), b.get("raw_text"))
+                ):
+                    return {
+                        "has_warning": True,
+                        "warning_type": b.get("event_type_guess"),
+                        "severity": b.get("severity", "Orange"),
+                        "text": b.get("raw_text"),
+                        "district": b.get("city"),
+                        "timestamp": b.get("timestamp"),
+                        "source": "IMD Regional Met Centre Bulletin (Offline Fallback)",
+                        "match_tier": "fallback_bulletin",
+                    }
 
         return {
             "has_warning": False,

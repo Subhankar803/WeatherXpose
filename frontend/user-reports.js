@@ -9,16 +9,24 @@ let userLocation = localStorage.getItem("weatherxpose-location") || localStorage
 function getCleanCityName(loc) {
     if (!loc) return DEFAULT_LOCATION;
     const parts = loc.split(",").map(p => p.trim()).filter(Boolean);
+    const stateSet = new Set([
+        "west bengal", "maharashtra", "delhi", "karnataka", "tamil nadu", "telangana",
+        "andhra pradesh", "gujarat", "rajasthan", "uttar pradesh", "bihar", "odisha",
+        "assam", "kerala", "punjab", "haryana", "madhya pradesh", "jharkhand",
+        "chhattisgarh", "uttarakhand", "himachal pradesh", "goa", "india"
+    ]);
+    const candidates = [];
     for (const rawPart of parts) {
         if (/^\d{4,6}$/.test(rawPart)) continue;
         if (/^[A-Za-z]{0,3}[-\/]?\d+[A-Za-z]?$/.test(rawPart)) continue;
         if (/^(flat|plot|house|block|sector|ward|room|floor|street|lane|road)\b/i.test(rawPart)) continue;
+        if (/\b(road|rd|street|st|lane|ln|marg|sarani|path|avenue|ave|alley|chowk|colony|enclave)\b/i.test(rawPart)) continue;
         const cleaned = rawPart.replace(/\s*-\s*[IVX0-9]+$/i, "").trim();
-        if (cleaned.length >= 3 && /[A-Za-z]{3,}/.test(cleaned)) {
-            return cleaned;
+        if (cleaned.length >= 3 && /[A-Za-z]{3,}/.test(cleaned) && !stateSet.has(cleaned.toLowerCase())) {
+            candidates.push(cleaned);
         }
     }
-    return parts[0] || DEFAULT_LOCATION;
+    return candidates[0] || parts[0] || DEFAULT_LOCATION;
 }
 userLocation = getCleanCityName(userLocation);
 
